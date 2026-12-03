@@ -87,6 +87,7 @@ export default function Companion() {
     }
   });
   const bubbleTimer = useRef<number | undefined>(undefined);
+  const shrinkTimer = useRef<number | undefined>(undefined);
   const pendingApprovals = useRef(new Set<number>());
   const lastAnnounced = useRef<number | null>(null);
   const persona = useRef<Persona | null>(null);
@@ -95,18 +96,26 @@ export default function Companion() {
   const press = useRef<{ x: number; y: number; dragging: boolean } | null>(null);
   const [voice, setVoice] = useState<"idle" | "listening" | "transcribing">("idle");
   const [speaking, setSpeaking] = useState(false);
+  // How far she stands right of the window's centre, when the window had to be
+  // pulled back on screen to fit a bubble; keeps her from jumping sideways.
+  const [shift, setShift] = useState(0);
 
   async function say(b: Bubble | null, ms = BUBBLE_MS) {
     clearTimeout(bubbleTimer.current);
+    clearTimeout(shrinkTimer.current);
     bubbleRef.current = b;
     if (b) {
       // Grow the window first so the bubble has room.
-      await api.companionBubble(true);
+      setShift((await api.companionBubble(true)) ?? 0);
       setBubble(b);
       if (ms > 0) bubbleTimer.current = window.setTimeout(() => say(null), ms);
     } else {
       setBubble(null);
-      await api.companionBubble(false);
+      // Shrink a moment later: another bubble often follows straight away (the next
+      // approval), and shrinking then growing again made her bounce.
+      shrinkTimer.current = window.setTimeout(() => {
+        if (!bubbleRef.current) api.companionBubble(false).then((dx) => setShift(dx ?? 0));
+      }, 350);
     }
   }
 
@@ -367,6 +376,7 @@ export default function Companion() {
       <div
         ref={buddyRef}
         className={`buddy ${panelOpen ? "open" : ""}`}
+        style={shift ? { translate: `${shift}px 0` } : undefined}
         onPointerEnter={() => emit(UI_EVENTS.hover)}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}

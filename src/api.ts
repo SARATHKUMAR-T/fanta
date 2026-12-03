@@ -228,7 +228,8 @@ export const api = {
   expandPanel: (expanded: boolean) => invoke<void>("expand_panel", { expanded }),
   panelExpanded: () => invoke<boolean>("panel_expanded"),
   minimizePanel: () => invoke<void>("minimize_panel"),
-  companionBubble: (visible: boolean) => invoke<void>("companion_bubble", { visible }),
+  /** Resolves to how far Fanta sits right of the window centre, in px (see windows.rs). */
+  companionBubble: (visible: boolean) => invoke<number>("companion_bubble", { visible }),
   pluginsInfo: () => invoke<PluginInfo[]>("plugins_info"),
   appClis: () => invoke<AppCli[]>("app_clis"),
   pluginAddDesktop: () => invoke<void>("plugin_add_desktop"),

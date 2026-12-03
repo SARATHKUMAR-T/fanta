@@ -661,7 +661,7 @@ fn minimize_panel(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn companion_bubble(app: AppHandle, visible: bool) -> Result<(), String> {
+fn companion_bubble(app: AppHandle, visible: bool) -> Result<f64, String> {
     windows::set_companion_bubble(&app, visible).map_err(|e| e.to_string())
 }
 

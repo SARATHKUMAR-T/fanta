@@ -7,6 +7,8 @@ use tauri::{
 };
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::{db, AppState};
 
@@ -22,6 +24,27 @@ const POS_KEY: &str = "companion_pos";
 
 /// Whether the panel fills the screen instead of sitting beside Fanta.
 static EXPANDED: AtomicBool = AtomicBool::new(false);
+
+/// Where Fanta stands, kept here rather than read back from the window manager:
+/// a readback taken while a resize is still being applied pairs the new size with
+/// the old position (or the other way round), and each bubble open/close then
+/// nudged her a little further up the screen.
+struct Geometry {
+    /// Bottom-centre of the window (her feet), in physical pixels.
+    anchor: Option<(i32, i32)>,
+    /// The size we last gave the window.
+    size: Option<(i32, i32)>,
+    /// Moves before this instant come from our own resize, not from the user.
+    ours_until: Option<Instant>,
+}
+static GEOMETRY: Mutex<Geometry> = Mutex::new(Geometry { anchor: None, size: None, ours_until: None });
+/// How long the window manager may take to report the move from our own resize.
+const SETTLE: Duration = Duration::from_millis(700);
+
+fn read_anchor(c: &WebviewWindow) -> tauri::Result<(i32, i32)> {
+    let (pos, size) = (c.outer_position()?, c.outer_size()?);
+    Ok((pos.x + size.width as i32 / 2, pos.y + size.height as i32))
+}
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let companion = WebviewWindowBuilder::new(app, COMPANION, WebviewUrl::App("index.html?view=companion".into()))
@@ -57,13 +80,21 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let app2 = app.clone();
     companion.on_window_event(move |e| match e {
         WindowEvent::Moved(pos) => {
-            // Save where the compact window would be, so a bubble resize doesn't shift Fanta on restart.
             if let Some(c) = app2.get_webview_window(COMPANION) {
-                if let (Ok(size), Ok(scale)) = (c.outer_size(), c.scale_factor()) {
+                let anchor = {
+                    let mut g = GEOMETRY.lock().unwrap();
+                    let ours = g.ours_until.is_some_and(|t| Instant::now() < t);
+                    if !ours {
+                        // The user dragged her (or the WM moved her): take the new spot.
+                        let (w, h) = g.size.or_else(|| c.outer_size().ok().map(|s| (s.width as i32, s.height as i32))).unwrap_or_default();
+                        g.anchor = Some((pos.x + w / 2, pos.y + h));
+                    }
+                    g.anchor
+                };
+                // Save where the compact window would be, so a bubble doesn't shift Fanta on restart.
+                if let (Some((ax, ay)), Ok(scale)) = (anchor, c.scale_factor()) {
                     let (cw, ch) = ((COMPANION_SIZE.0 * scale) as i32, (COMPANION_SIZE.1 * scale) as i32);
-                    let x = pos.x + (size.width as i32 - cw) / 2;
-                    let y = pos.y + size.height as i32 - ch;
-                    let _ = db::set_setting(&app2.state::<AppState>().db.lock().unwrap(), POS_KEY, &format!("{x},{y}"));
+                    let _ = db::set_setting(&app2.state::<AppState>().db.lock().unwrap(), POS_KEY, &format!("{},{}", ax - cw / 2, ay - ch));
                 }
             }
             if panel_visible(&app2) {
@@ -228,18 +259,91 @@ pub fn toggle_companion(app: &AppHandle) -> tauri::Result<()> {
 
 /// Grows the companion window (upward, keeping Fanta's feet in place) to fit a
 /// speech bubble, and shrinks it back so it doesn't block clicks when idle.
-pub fn set_companion_bubble(app: &AppHandle, bubble: bool) -> tauri::Result<()> {
-    let Some(c) = app.get_webview_window(COMPANION) else { return Ok(()) };
+///
+/// Returns how far (in logical pixels) Fanta sits right of the window's centre:
+/// near a screen edge the bubble-sized window is pulled back on screen, and the
+/// companion view shifts her by this much so she doesn't jump sideways.
+pub fn set_companion_bubble(app: &AppHandle, bubble: bool) -> tauri::Result<f64> {
+    let Some(c) = app.get_webview_window(COMPANION) else { return Ok(0.0) };
     let scale = c.scale_factor()?;
     let (w, h) = if bubble { COMPANION_BUBBLE_SIZE } else { COMPANION_SIZE };
     let (w, h) = ((w * scale) as i32, (h * scale) as i32);
-    let pos = c.outer_position()?;
-    let size = c.outer_size()?;
-    if size.width as i32 == w && size.height as i32 == h {
-        return Ok(());
+    let mut g = GEOMETRY.lock().unwrap();
+    let anchor = match g.anchor {
+        Some(a) => a,
+        None => read_anchor(&c)?,
+    };
+    g.anchor = Some(anchor);
+    let (mut x, mut y) = (anchor.0 - w / 2, anchor.1 - h);
+    // The compact window goes exactly where the user left her. The bigger one is
+    // kept on screen by us: the window manager would otherwise shove it there
+    // itself, and we'd lose track of where she really stands.
+    if bubble {
+        if let Some((ax, ay, aw, ah)) = work_area_at(&c, anchor)? {
+            x = x.min(ax + aw - w).max(ax);
+            y = y.min(ay + ah - h).max(ay);
+        }
     }
-    let x = pos.x + (size.width as i32 - w) / 2;
-    let y = pos.y + size.height as i32 - h;
-    c.set_size(PhysicalSize::new(w as u32, h as u32))?;
-    c.set_position(PhysicalPosition::new(x, y))
+    let offset = (anchor.0 - (x + w / 2)) as f64 / scale;
+    let current = match g.size {
+        Some(s) => s,
+        None => c.outer_size().map(|s| (s.width as i32, s.height as i32))?,
+    };
+    let current_pos = c.outer_position()?;
+    if current == (w, h) && (current_pos.x, current_pos.y) == (x, y) {
+        g.size = Some(current);
+        return Ok(offset);
+    }
+    g.size = Some((w, h));
+    g.ours_until = Some(Instant::now() + SETTLE);
+    drop(g);
+    move_resize(&c, x, y, w, h)?;
+    Ok(offset)
+}
+
+/// The usable area (minus panels/docks) of the monitor Fanta stands on, as x, y, w, h.
+fn work_area_at(c: &WebviewWindow, (x, y): (i32, i32)) -> tauri::Result<Option<(i32, i32, i32, i32)>> {
+    let monitors = c.available_monitors()?;
+    let on = monitors.iter().find(|m| {
+        let (p, s) = (m.position(), m.size());
+        x >= p.x && x < p.x + s.width as i32 && y > p.y && y <= p.y + s.height as i32
+    });
+    let m = match on {
+        Some(m) => Some(m.clone()),
+        None => c.current_monitor()?.or(c.primary_monitor()?),
+    };
+    Ok(m.map(|m| {
+        let a = m.work_area();
+        (a.position.x, a.position.y, a.size.width as i32, a.size.height as i32)
+    }))
+}
+
+/// Moves and resizes the window in one request. Done as two (which is all tao
+/// offers, and GTK sends the move first), the window manager sees the old size
+/// at the new spot: shrinking near the bottom of the screen, that hangs off the
+/// edge, so it pushes the window up, and once shrunk Fanta was left floating
+/// higher than before, every time a bubble closed.
+fn move_resize(c: &WebviewWindow, x: i32, y: i32, w: i32, h: i32) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        let scale = c.scale_factor()?;
+        let to_logical = |v: i32| (v as f64 / scale).round() as i32;
+        let win = c.clone();
+        let (lx, ly, lw, lh) = (to_logical(x), to_logical(y), to_logical(w), to_logical(h));
+        return c.run_on_main_thread(move || {
+            let Ok(gw) = win.gtk_window() else { return };
+            // Tell GTK the size it should keep, then apply both at once.
+            gw.resize(lw, lh);
+            match gw.window() {
+                Some(gdk) => gdk.move_resize(lx, ly, lw, lh),
+                None => gw.move_(lx, ly),
+            }
+        });
+    }
+    #[allow(unreachable_code)]
+    {
+        c.set_size(PhysicalSize::new(w as u32, h as u32))?;
+        c.set_position(PhysicalPosition::new(x, y))
+    }
 }

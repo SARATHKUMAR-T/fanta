@@ -38,6 +38,10 @@ tokio = { version = "1", features = ["time", "sync", "process", "io-util"] }
 whisper-rs = "0.16.0"
 tauri-plugin-global-shortcut = "2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Moving and resizing the companion window in one request (see windows::move_resize).
+gtk = "0.18"
+
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 

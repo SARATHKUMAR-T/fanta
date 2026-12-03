@@ -1146,6 +1146,7 @@ dependencies = [
  "chrono-tz",
  "dirs 5.0.1",
  "futures-util",
+ "gtk",
  "iana-time-zone",
  "keyring",
  "notify-rust",
