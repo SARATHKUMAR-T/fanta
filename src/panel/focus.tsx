@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, FocusStatus, parseTs } from "../api";
 import { PauseIcon, PlayIcon } from "../ui/Icons";
+import { Sparkle } from "../ui/kawaii";
 
 const NOTE_EVENT = "fanta:focus-note";
 /** Asks the panel to show the Focus tab. */
@@ -89,7 +90,7 @@ export function FocusPill() {
         <circle cx="11" cy="11" r={r} className="ring-fg" strokeDasharray={c} strokeDashoffset={c * progress} />
       </svg>
       <span className="pill-time">{mmss(remaining)}</span>
-      {s.paused_at && <PauseIcon size={12} />}
+      {s.paused_at ? <PauseIcon size={12} /> : <Sparkle size={9} tone={s.kind === "focus" ? "pink" : "gold"} className="kw-twinkle-inline" />}
     </button>
   );
 }

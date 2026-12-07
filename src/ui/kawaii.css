@@ -1,0 +1,64 @@
+/* Anime accents. Pastel pink and star gold sit beside the violet accent. */
+:root {
+  --pink: oklch(74% 0.14 355);
+  --pink-soft: oklch(95.5% 0.03 355);
+  --gold: oklch(82% 0.15 82);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --pink: oklch(78% 0.13 355); --pink-soft: oklch(30% 0.06 355); --gold: oklch(85% 0.14 85); }
+}
+
+.kw-sparkle, .kw-star { display: inline-block; flex-shrink: 0; overflow: visible; }
+.tone-gold { fill: var(--gold); stroke: var(--gold); }
+.tone-pink { fill: var(--pink); stroke: var(--pink); }
+.tone-accent { fill: var(--accent); stroke: var(--accent); }
+.tone-white { fill: #fff; stroke: #fff; }
+.kw-star { stroke-width: 1.5; }
+.kw-sparkle { stroke-width: 0; }
+
+.kw-layer { position: absolute; inset: 0; pointer-events: none; z-index: 0; }
+
+/* twinkle: grow, turn a little, fade - like a highlight catching the light */
+.kw-twinkle { position: absolute; transform: translate(-50%, -50%); animation: kw-twinkle 2.6s ease-in-out infinite both; }
+@keyframes kw-twinkle {
+  0%, 100% { opacity: 0.15; transform: translate(-50%, -50%) scale(0.55) rotate(0deg); }
+  50% { opacity: 1; transform: translate(-50%, -50%) scale(1) rotate(25deg); }
+}
+
+/* sakura */
+.kw-petals { overflow: hidden; border-radius: inherit; }
+.kw-petal { position: absolute; top: -16px; fill: var(--pink); opacity: 0; animation: kw-fall 8s linear infinite; }
+@keyframes kw-fall {
+  0% { opacity: 0; transform: translate(0, 0) rotate(0deg) scale(var(--scale, 1)); }
+  10% { opacity: 0.75; }
+  50% { transform: translate(var(--sway), 50cqh) rotate(calc(var(--spin) / 2)) scale(var(--scale, 1)); }
+  85% { opacity: 0.6; }
+  100% { opacity: 0; transform: translate(calc(var(--sway) * -0.5), calc(100cqh + 24px)) rotate(var(--spin)) scale(var(--scale, 1)); }
+}
+.kw-petals { container-type: size; }
+
+/* burst */
+.kw-burst { position: absolute; left: 50%; top: 50%; width: 0; height: 0; pointer-events: none; z-index: 3; }
+.kw-particle { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%) scale(0); animation: kw-burst 0.75s cubic-bezier(0.15, 0.9, 0.3, 1) forwards; }
+@keyframes kw-burst {
+  0% { opacity: 1; transform: translate(-50%, -50%) scale(0.2) rotate(0deg); }
+  55% { opacity: 1; }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(1) rotate(var(--rot)); }
+}
+.kw-burst.big .kw-particle { animation-duration: 1.1s; }
+
+/* a sparkle that pops once beside something new, then settles */
+.kw-pop { animation: kw-pop 1.4s ease-out both; }
+@keyframes kw-pop {
+  0% { opacity: 0; transform: scale(0) rotate(-40deg); }
+  30% { opacity: 1; transform: scale(1.25) rotate(10deg); }
+  60% { transform: scale(0.95) rotate(0deg); }
+  100% { opacity: 0.9; transform: scale(1) rotate(0deg); }
+}
+.kw-spin { animation: kw-spin 6s linear infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes kw-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .kw-twinkle, .kw-pop, .kw-spin { animation: none !important; opacity: 0.85; }
+  .kw-petals, .kw-burst { display: none; }
+}

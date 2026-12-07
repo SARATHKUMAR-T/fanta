@@ -105,6 +105,12 @@ export function useMood(): Mood {
       listen(UI_EVENTS.error, () => react("sad", 4000)),
       listen<NewMessage>(UI_EVENTS.newMessage, (e) => onMessage(e.payload)),
       listen(UI_EVENTS.lessonReady, () => react("excited", 2600)),
+      // A timer ran out: a big happy moment, then pride.
+      listen<{ kind: string; today: number; goal: number }>("focus://finished", (e) =>
+        e.payload.kind === "focus"
+          ? react(e.payload.today === e.payload.goal ? "proud" : "excited", 4000, false, ["proud", 3000])
+          : react("excited", 3000, false, ["happy", 2000]),
+      ),
       listen<boolean>(UI_EVENTS.quiz, (e) => (e.payload ? react("proud", 2400) : react("caring", 2800))),
       listen(UI_EVENTS.hover, () => {
         if (!holding.current && baseRef.current === "idle") react(Math.random() < 0.3 ? "shy" : "happy", 1300);

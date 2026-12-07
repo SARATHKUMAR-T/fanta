@@ -253,6 +253,20 @@ pub fn stop(app: &AppHandle) -> anyhow::Result<bool> {
     Ok(stopped)
 }
 
+/// Sent to the UI when a timer runs out, so Fanta can celebrate (or call you back).
+#[derive(Clone, serde::Serialize)]
+struct Finished {
+    /// What just ended: "focus", "short_break" or "long_break".
+    kind: String,
+    /// Pomodoros done today, and the daily goal.
+    today: i64,
+    goal: u32,
+    /// What comes next, and whether it already started on its own.
+    next: &'static str,
+    next_minutes: u32,
+    auto_started: bool,
+}
+
 /// Called by the scheduler: finishes an expired session and moves through the cycle.
 pub fn tick(app: &AppHandle) -> anyhow::Result<()> {
     let cfg = config(app);
@@ -287,30 +301,65 @@ pub fn tick(app: &AppHandle) -> anyhow::Result<()> {
         };
         let long = next_break(&cfg, cycle) == "long_break";
         let mins = if long { cfg.long_break_minutes } else { cfg.short_break_minutes };
-        let progress = format!("{today}/{} today", cfg.daily_goal);
+        let goal_hit = today as u32 == cfg.daily_goal;
+        let cheer = if goal_hit {
+            format!("Daily goal reached! {today}/{} (ﾉ◕ヮ◕)ﾉ*:・ﾟ✧", cfg.daily_goal)
+        } else {
+            format!("Yatta! {today}/{} today ٩(ˊᗜˋ*)و", cfg.daily_goal)
+        };
         if cfg.auto_start_breaks {
             start_break(app, Some(long), None)?;
             let what = if long {
-                format!("You earned a long break - {mins} minutes.")
+                format!("You earned a long break: {mins} minutes, all yours.")
             } else {
-                format!("Take {mins} minutes, stretch, get some water.")
+                format!("{mins}-minute break started. Stretch and grab some water!")
             };
-            desktop::notify(&name, &format!("Pomodoro done ({progress}). {what}"), false);
+            desktop::notify(&format!("✨ Pomodoro complete! · {name}"), &format!("{cheer}\n{what}"), false);
         } else {
             desktop::notify(
-                &name,
-                &format!("Pomodoro done ({progress}). Start a {mins}-minute break when you're ready."),
+                &format!("✨ Pomodoro complete! · {name}"),
+                &format!("{cheer}\nStart your {mins}-minute break when you're ready."),
                 false,
             );
         }
-    } else if cfg.auto_start_focus {
-        let note = match start(app, None, done.task_id) {
-            Ok(_) => "Next pomodoro started.".to_string(),
-            Err(e) => e.to_string(),
-        };
-        desktop::notify(&name, &format!("Break's over. {note}"), false);
+        let _ = app.emit(
+            "focus://finished",
+            Finished {
+                kind: done.kind.clone(),
+                today,
+                goal: cfg.daily_goal,
+                next: if long { "long_break" } else { "short_break" },
+                next_minutes: mins,
+                auto_started: cfg.auto_start_breaks,
+            },
+        );
     } else {
-        desktop::notify(&name, "Break's over. Ready for another round when you are.", false);
+        let today = db::focus_blocks_today(&state.db.lock().unwrap())?;
+        let auto = cfg.auto_start_focus;
+        if auto {
+            let note = match start(app, None, done.task_id) {
+                Ok(_) => "Next pomodoro started. Ganbatte! (ง •̀_•́)ง".to_string(),
+                Err(e) => e.to_string(),
+            };
+            desktop::notify(&format!("⏰ Break's over! · {name}"), &note, false);
+        } else {
+            desktop::notify(
+                &format!("⏰ Break's over! · {name}"),
+                "Ready for another round? Let's go! (ง •̀_•́)ง",
+                false,
+            );
+        }
+        let _ = app.emit(
+            "focus://finished",
+            Finished {
+                kind: done.kind.clone(),
+                today,
+                goal: cfg.daily_goal,
+                next: "focus",
+                next_minutes: cfg.focus_minutes,
+                auto_started: auto,
+            },
+        );
     }
     changed(app);
     Ok(())

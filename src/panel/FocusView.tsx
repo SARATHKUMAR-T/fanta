@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, FocusStats, hm, parseTs, PomodoroConfig, Task } from "../api";
-import { PauseIcon, PlayIcon, SkipIcon, StopIcon } from "../ui/Icons";
+import Character from "../companion/Character";
+import { ChevronDownIcon, GearIcon, PauseIcon, PlayIcon, SkipIcon, StopIcon } from "../ui/Icons";
+import { Petals, Sparkle, Twinkles } from "../ui/kawaii";
 import { Select } from "../ui/Select";
 import { mmss, startFocus, useFocusStatus } from "./focus";
 
@@ -12,15 +14,57 @@ function fmtMinutes(m: number) {
   return `${Math.floor(m / 60)}h ${m % 60 ? `${m % 60}m` : ""}`.trim();
 }
 
-/** The big countdown ring. */
-function Ring({ progress, kind, children }: { progress: number; kind: string; children: React.ReactNode }) {
+/** A point on the ring, `p` of the way round from 12 o'clock. */
+function onRing(p: number, r: number, c = 90) {
+  const a = p * Math.PI * 2 - Math.PI / 2;
+  return { x: c + r * Math.cos(a), y: c + r * Math.sin(a) };
+}
+
+const STAR_PATH = "M0-7c.4 3.6 3 6.3 7 7-4 .7-6.6 3.4-7 7-.4-3.6-3-6.3-7-7 4-.7 6.6-3.4 7-7Z";
+
+/** The big countdown ring: a gradient arc led by a shooting star, with milestone stars that light up. */
+function Ring({ progress, kind, running, children }: { progress: number; kind: string; running: boolean; children: React.ReactNode }) {
   const r = 78;
   const c = 2 * Math.PI * r;
+  const head = onRing(progress, r);
+  const brk = kind === "short_break" || kind === "long_break";
   return (
-    <div className={`big-ring ${kind}`}>
-      <svg viewBox="0 0 180 180" width="180" height="180">
+    <div className={`big-ring ${kind} ${running ? "running" : ""}`}>
+      <svg viewBox="0 0 180 180" width="180" height="180" aria-hidden>
+        <defs>
+          {/* the arc is drawn rotated -90°, so these points are 12 o'clock and 6 o'clock on screen */}
+          <linearGradient id="ring-grad" gradientUnits="userSpaceOnUse" x1="168" y1="90" x2="12" y2="90">
+            <stop offset="0%" stopColor={brk ? "var(--gold)" : "var(--pink)"} />
+            <stop offset="100%" stopColor={brk ? "var(--pink)" : "var(--accent)"} />
+          </linearGradient>
+        </defs>
         <circle cx="90" cy="90" r={r} className="track" />
-        <circle cx="90" cy="90" r={r} className="arc" strokeDasharray={c} strokeDashoffset={c * (1 - progress)} transform="rotate(-90 90 90)" />
+        {/* a faint dotted "night sky" inside the track */}
+        <circle cx="90" cy="90" r={r - 12} className="inner-dots" />
+        <circle cx="90" cy="90" r={r} className="arc" stroke="url(#ring-grad)" strokeDasharray={c} strokeDashoffset={c * (1 - progress)} transform="rotate(-90 90 90)" />
+        {[0.25, 0.5, 0.75].map((m) => {
+          const at = onRing(m, r);
+          return (
+            <g key={m} className={`milestone ${progress >= m ? "lit" : ""}`} transform={`translate(${at.x} ${at.y})`}>
+              <path d={STAR_PATH} transform="scale(0.62)" />
+            </g>
+          );
+        })}
+        {progress > 0.004 &&
+          [0.05, 0.09, 0.13].map((back, i) => {
+            const t = onRing(Math.max(0, progress - back), r);
+            return progress - back > 0 ? (
+              <circle key={i} className={`trail t${i}`} cx={t.x} cy={t.y} r={2.4 - i * 0.6} />
+            ) : null;
+          })}
+        {progress > 0.004 && (
+          <g transform={`translate(${head.x} ${head.y})`}>
+            <circle className="head-glow" r="9" />
+            <g className="head-star">
+              <path d={STAR_PATH} transform="scale(1.15)" />
+            </g>
+          </g>
+        )}
       </svg>
       <div className="ring-center">{children}</div>
     </div>
@@ -231,8 +275,16 @@ export default function FocusView({ visible }: { visible: boolean }) {
     <section className="focus-view">
       {/* ---- timer ---- */}
       <div className={`card timer-card ${kind} ${paused ? "paused" : ""}`}>
-        <Ring progress={s ? progress : 0} kind={kind}>
-          <div className="ring-kind">{s ? (paused ? "Paused" : KIND_LABEL[s.kind]) : "Ready"}</div>
+        {(kind === "short_break" || kind === "long_break") && !paused && <Petals count={8} />}
+        {kind === "focus" && !paused && <Twinkles count={5} className="timer-twinkles" />}
+        <div className="timer-buddy" aria-hidden>
+          <Character mood={paused ? "sleepy" : kind === "focus" ? "focus" : s ? "happy" : "idle"} size={64} face />
+        </div>
+        <Ring progress={s ? progress : 0} kind={kind} running={!!s && !paused}>
+          <div className="ring-kind">
+            {s && !paused && <Sparkle size={9} tone={s.kind === "focus" ? "pink" : "gold"} className="kw-twinkle-inline" />}
+            {s ? (paused ? "Paused" : KIND_LABEL[s.kind]) : "Ready"}
+          </div>
           <div className="ring-time">{s ? mmss(remaining) : `${cfg.focus_minutes}:00`}</div>
           {s && status.task_title && <div className="ring-task">{status.task_title}</div>}
         </Ring>
@@ -267,7 +319,7 @@ export default function FocusView({ visible }: { visible: boolean }) {
               className="task-pick"
               value={taskId ?? 0}
               onChange={(v) => setTaskId(v || undefined)}
-              options={[{ value: 0, label: "No task - just focus", icon: "🎯" }, ...tasks.map((t) => ({ value: t.id, label: t.title, icon: "📝" }))]}
+              options={[{ value: 0, label: "No task, just focus" }, ...tasks.map((t) => ({ value: t.id, label: t.title }))]}
             />
             <div className="timer-controls">
               <button className="btn primary big-start" onClick={() => startFocus(undefined, taskId)}>
@@ -275,11 +327,11 @@ export default function FocusView({ visible }: { visible: boolean }) {
               </button>
             </div>
             <div className="break-buttons">
-              <button className="btn soft small" onClick={() => api.startBreak(false)}>
-                ☕ Short break · {cfg.short_break_minutes}m
+              <button className="btn ghost small" onClick={() => api.startBreak(false)}>
+                Short break · {cfg.short_break_minutes}m
               </button>
-              <button className="btn soft small" onClick={() => api.startBreak(true)}>
-                🌿 Long break · {cfg.long_break_minutes}m
+              <button className="btn ghost small" onClick={() => api.startBreak(true)}>
+                Long break · {cfg.long_break_minutes}m
               </button>
             </div>
           </>
@@ -305,7 +357,7 @@ export default function FocusView({ visible }: { visible: boolean }) {
           {/* ---- KPIs ---- */}
           <div className="kpis">
             <div className="kpi">
-              <div className="kpi-value">🔥 {stats.streak}</div>
+              <div className="kpi-value">{stats.streak}</div>
               <div className="kpi-label">day streak · best {stats.best_streak}</div>
             </div>
             <div className="kpi">
@@ -381,13 +433,13 @@ export default function FocusView({ visible }: { visible: boolean }) {
                   {dayName(d.day)}
                   <span className="muted">
                     {" "}
-                    · {d.items.filter((i) => i.kind === "focus" && i.completed).length} 🍅
+                    · {d.items.filter((i) => i.kind === "focus" && i.completed).length} pomodoros
                   </span>
                 </div>
                 <ul>
                   {d.items.map((h) => (
                     <li key={h.id} className={`history-item ${h.kind} ${h.completed ? "" : "stopped"}`}>
-                      <span className="history-icon">{h.kind === "focus" ? "🍅" : h.kind === "long_break" ? "🌿" : "☕"}</span>
+                      <span className="history-icon" aria-hidden />
                       <span className="history-time" title={h.ended_at ? `${hm(h.started_at)}–${hm(h.ended_at)}` : undefined}>
                         {hm(h.started_at)}
                       </span>
@@ -406,10 +458,12 @@ export default function FocusView({ visible }: { visible: boolean }) {
 
       {/* ---- settings ---- */}
       <div className="card">
-        <button className="settings-toggle" onClick={() => setShowSettings(!showSettings)}>
-          <span>⚙ Timer settings</span>
+        <button className={`settings-toggle ${showSettings ? "open" : ""}`} onClick={() => setShowSettings(!showSettings)} aria-expanded={showSettings}>
+          <span>
+            <GearIcon size={17} /> Timer settings
+          </span>
           <span className="muted small">
-            {cfg.focus_minutes}/{cfg.short_break_minutes}/{cfg.long_break_minutes} min {showSettings ? "▴" : "▾"}
+            {cfg.focus_minutes}/{cfg.short_break_minutes}/{cfg.long_break_minutes} min <span className="chev"><ChevronDownIcon size={15} /></span>
           </span>
         </button>
         {showSettings && <Settings config={cfg} onSaved={() => setShowSettings(false)} />}

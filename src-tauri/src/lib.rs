@@ -508,6 +508,23 @@ async fn plugin_add_desktop(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn browser_mode() -> Result<plugins::BrowserMode, String> {
+    plugins::browser_mode().map_err(err)
+}
+
+#[tauri::command]
+async fn browser_use_my_chrome(app: AppHandle, token: Option<String>) -> Result<(), String> {
+    plugins::use_my_chrome(token.as_deref()).map_err(err)?;
+    plugins::reload(&app).await.map_err(err)
+}
+
+#[tauri::command]
+async fn browser_use_separate(app: AppHandle) -> Result<(), String> {
+    plugins::use_separate_browser().map_err(err)?;
+    plugins::reload(&app).await.map_err(err)
+}
+
+#[tauri::command]
 async fn plugin_remove(app: AppHandle, name: String) -> Result<(), String> {
     plugins::remove(&name).map_err(err)?;
     plugins::reload(&app).await.map_err(err)
@@ -521,9 +538,29 @@ async fn plugin_set_enabled(app: AppHandle, name: String, enabled: bool) -> Resu
 
 /// Doesn't restart the plugin; takes effect on the next call.
 #[tauri::command]
-async fn plugin_set_auto_approve(app: AppHandle, name: String, tool: String, auto: bool) -> Result<(), String> {
-    plugins::set_auto_approve(&name, &tool, auto).map_err(err)?;
-    plugins::reload(&app).await.map_err(err)
+fn plugin_set_auto_approve(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    tool: String,
+    auto: bool,
+) -> Result<(), String> {
+    state.plugins.set_auto_approve(&name, &tool, auto).map_err(err)?;
+    let _ = app.emit("plugins://changed", ());
+    Ok(())
+}
+
+/// Every action of a plugin runs without asking (`all`), or every one asks. No restart.
+#[tauri::command]
+fn plugin_set_auto_approve_all(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    all: bool,
+) -> Result<(), String> {
+    state.plugins.set_auto_approve_all(&name, all).map_err(err)?;
+    let _ = app.emit("plugins://changed", ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -539,6 +576,12 @@ fn brain_save_key(provider: String, key: String) -> Result<(), String> {
 #[tauri::command]
 fn brain_configure(app: AppHandle, provider: String, model: Option<String>, background: bool) -> Result<(), String> {
     brain::configure(&app, &provider, model.as_deref(), background).map_err(err)
+}
+
+/// Saves the base URL of an OpenAI-compatible endpoint; returns it tidied.
+#[tauri::command]
+fn brain_set_custom_url(app: AppHandle, url: String) -> Result<String, String> {
+    brain::set_custom_url(&app, &url).map_err(err)
 }
 
 /// Lists models the key can use; `key` lets the UI check a key before saving it.
@@ -660,8 +703,19 @@ fn minimize_panel(app: AppHandle) -> Result<(), String> {
     windows::minimize_panel(&app).map_err(|e| e.to_string())
 }
 
+/// Fanta herself is being dragged (works with the panel enlarged too).
 #[tauri::command]
-fn companion_bubble(app: AppHandle, visible: bool) -> Result<f64, String> {
+fn companion_drag(app: AppHandle) -> Result<(), String> {
+    windows::begin_drag(&app).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn drag_companion(app: AppHandle) -> Result<(), String> {
+    windows::drag_companion(&app).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn companion_bubble(app: AppHandle, visible: bool) -> Result<windows::CompanionLayout, String> {
     windows::set_companion_bubble(&app, visible).map_err(|e| e.to_string())
 }
 
@@ -691,8 +745,6 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_shortcut(VOICE_SHORTCUT)
-                .expect("valid shortcut")
                 .with_handler(|app, _shortcut, event| {
                     if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
                         if let Err(e) = voice::start_listening(app) {
@@ -704,6 +756,14 @@ pub fn run() {
         )
         .manage(state)
         .setup(|app| {
+            // Registered here rather than in the plugin builder: if another app already
+            // holds the shortcut, voice just has no hotkey instead of Fanta failing to start.
+            {
+                use tauri_plugin_global_shortcut::GlobalShortcutExt;
+                if let Err(e) = app.global_shortcut().register(VOICE_SHORTCUT) {
+                    eprintln!("voice shortcut {VOICE_SHORTCUT} unavailable: {e}");
+                }
+            }
             // If Fanta quit mid-focus, don't leave the user stuck in Do Not Disturb.
             {
                 let state = app.state::<AppState>();
@@ -784,6 +844,9 @@ pub fn run() {
             chat_stop,
             app_clis,
             plugin_add_desktop,
+            browser_mode,
+            browser_use_my_chrome,
+            browser_use_separate,
             calendar_status,
             calendar_sign_in,
             calendar_connect_ics,
@@ -797,17 +860,21 @@ pub fn run() {
             plugin_remove,
             plugin_set_enabled,
             plugin_set_auto_approve,
+            plugin_set_auto_approve_all,
             open_config_dir,
             toggle_panel,
             hide_panel,
             expand_panel,
             panel_expanded,
             minimize_panel,
+            drag_companion,
+            companion_drag,
             companion_bubble,
             brain_status,
             brain_save_key,
             brain_configure,
             brain_models,
+            brain_set_custom_url,
             voice_status,
             voice_install,
             voice_listen,

@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { api, Category, friendlyTime, InboxItem } from "./api";
+import Character from "./companion/Character";
+import { ReplyIcon } from "./ui/Icons";
+import { Twinkles } from "./ui/kawaii";
 import { Option, Select } from "./ui/Select";
 
 type Filter = "all" | Category;
@@ -51,6 +54,15 @@ export default function Inbox({ visible }: { visible: boolean }) {
 
       {shown.length === 0 && (
         <div className="empty">
+          {filter === "all" && (
+            <>
+              <div className="empty-art">
+                <Twinkles count={5} />
+                <Character mood="sleepy" size={80} />
+              </div>
+              <br />
+            </>
+          )}
           {filter === "all"
             ? "Nothing yet. Notifications from Teams, Slack, mail and other apps show up here, sorted by what needs you."
             : "Nothing here."}
@@ -63,7 +75,7 @@ export default function Inbox({ visible }: { visible: boolean }) {
             <div className="notif-head">
               <span className="source">{n.source}</span>
               <span className="muted">{friendlyTime(n.received_at)}</span>
-              {n.during_focus && <span className="chip">held during focus</span>}
+              {n.during_focus && <span>· held during focus</span>}
               <Select
                 size="sm"
                 align="end"
@@ -80,13 +92,13 @@ export default function Inbox({ visible }: { visible: boolean }) {
               {n.chat && <span className="muted"> in {n.chat}</span>}
             </div>
             <div className="notif-title">{n.text ?? n.body}</div>
-            {n.summary && n.category !== "pending" && <div className="notif-raw muted">Fanta: {n.summary}</div>}
+            {n.summary && n.category !== "pending" && <div className="notif-raw">{n.summary}</div>}
             {n.source === "Teams" && (
               <button
-                className="btn soft small reply-btn"
+                className="btn ghost small reply-btn"
                 onClick={() => emit("ui://reply-to", { id: n.id, sender: n.sender ?? n.title, chat: n.chat, text: n.text ?? n.body })}
               >
-                ↩ Reply
+                <ReplyIcon size={14} /> Reply
               </button>
             )}
           </li>

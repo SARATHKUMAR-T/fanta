@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { SpeakerIcon } from "../ui/Icons";
+import { BellIcon, SpeakerIcon } from "../ui/Icons";
 
 export default function SoundSettings() {
   const [on, setOn] = useState<boolean | null>(null);
@@ -11,7 +11,9 @@ export default function SoundSettings() {
   return (
     <section className="card">
       <div className="card-head">
-        <div className="card-title">🔔 Sounds</div>
+        <div className="card-title">
+          <BellIcon size={18} /> Sounds
+        </div>
         <label className="switch">
           <input
             type="checkbox"
@@ -26,10 +28,10 @@ export default function SoundSettings() {
       </div>
       <p className="muted small">A soft chime when a focus block ends and when your break is over - it plays even during Do Not Disturb.</p>
       <div className="form-actions">
-        <button className="btn soft small" onClick={() => api.soundsPreview("focus")}>
+        <button className="btn ghost small" onClick={() => api.soundsPreview("focus")}>
           <SpeakerIcon size={14} /> Focus done
         </button>
-        <button className="btn soft small" onClick={() => api.soundsPreview("break")}>
+        <button className="btn ghost small" onClick={() => api.soundsPreview("break")}>
           <SpeakerIcon size={14} /> Break over
         </button>
       </div>

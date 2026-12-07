@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, VoiceStatus } from "../api";
-import { SpeakerIcon } from "../ui/Icons";
+import { MicIcon, SpeakerIcon } from "../ui/Icons";
 
 const MODES: { id: VoiceStatus["speak_mode"]; label: string }[] = [
   { id: "voice", label: "When I talk to her" },
@@ -43,8 +43,9 @@ export default function VoiceSettings() {
   return (
     <section className="card">
       <div className="card-title">
-        <span>🎙️ Voice</span>
-        {status.installed && <span className="chip ok">ready</span>}
+        <MicIcon size={18} />
+        <span>Voice</span>
+        {status.installed && <span className="card-state ok">Ready</span>}
       </div>
       {status.installed ? (
         <>

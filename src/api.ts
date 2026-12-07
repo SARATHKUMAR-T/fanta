@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
+/** Where Fanta stands inside her window, in px from its top-left (her feet). */
+export type CompanionLayout = { x: number; y: number; dx: number; below: boolean };
+
 export type Persona = {
   name: string;
   tagline: string;
@@ -7,7 +10,7 @@ export type Persona = {
   notifications: { bubbles: "messages" | "urgent" | "off" };
 };
 
-export type Provider = "local" | "anthropic" | "openai" | "gemini";
+export type Provider = "local" | "anthropic" | "openai" | "gemini" | "custom";
 
 export type BrainStatus = {
   provider: Provider;
@@ -16,6 +19,8 @@ export type BrainStatus = {
   keys: Record<string, boolean>;
   models: Record<string, string>;
   local_model: string;
+  /** Base URL of the user's OpenAI-compatible endpoint, empty if none. */
+  custom_url: string;
 };
 
 export type Task = {
@@ -146,6 +151,19 @@ export type PluginTool = { name: string; description: string; read_only: boolean
 
 export type AppCli = { app: string; path: string; description: string | null };
 
+/** A timer ran out (sent as `focus://finished`). */
+export type FocusFinished = {
+  kind: "focus" | "short_break" | "long_break";
+  today: number;
+  goal: number;
+  next: "focus" | "short_break" | "long_break";
+  next_minutes: number;
+  /** The next session already started on its own. */
+  auto_started: boolean;
+};
+
+export type BrowserMode = { installed: boolean; uses_my_chrome: boolean; has_token: boolean };
+
 export type PluginInfo = {
   name: string;
   status: "disabled" | "starting" | "running" | "error";
@@ -153,6 +171,8 @@ export type PluginInfo = {
   command: string;
   triggers: string[];
   tools: PluginTool[];
+  /** Every action runs without asking. */
+  auto_all: boolean;
   log: string[];
 };
 
@@ -167,7 +187,7 @@ export type VoiceStatus = {
 
 export type Level = "kid" | "beginner" | "intermediate";
 
-/** A diagram as nodes and edges; the Teacher view draws it with Mermaid. */
+/** A diagram as nodes and edges; the Teacher view lays it out and draws it as SVG. */
 export type DiagramSpec = {
   kind: "flow" | "sequence" | "tree" | "cycle";
   nodes: { id: string; label: string }[];
@@ -180,11 +200,26 @@ export type Lesson = {
   level: Level;
   title: string;
   summary: string;
+  /** Why it's worth knowing. Lessons saved before it existed have none. */
+  hook?: string;
   analogy: string;
   overview: DiagramSpec;
-  steps: { title: string; explain: string; example: string; key_point: string; diagram: DiagramSpec }[];
+  steps: {
+    title: string;
+    explain: string;
+    example: string;
+    key_point: string;
+    /** No nodes when the step is better without one. */
+    diagram: DiagramSpec;
+    /** A side-by-side table; empty headers when there's nothing to compare. */
+    compare?: { headers: string[]; rows: string[][] };
+  }[];
   terms: { term: string; meaning: string }[];
+  /** Common misconceptions. */
+  mixups?: { myth: string; truth: string }[];
   quiz: { question: string; options: string[]; answer: number; why: string }[];
+  /** Topics to learn next. */
+  next?: string[];
 };
 
 export type LessonInfo = { id: number; topic: string; title: string; level: Level; created_at: string };
@@ -228,15 +263,22 @@ export const api = {
   expandPanel: (expanded: boolean) => invoke<void>("expand_panel", { expanded }),
   panelExpanded: () => invoke<boolean>("panel_expanded"),
   minimizePanel: () => invoke<void>("minimize_panel"),
-  /** Resolves to how far Fanta sits right of the window centre, in px (see windows.rs). */
-  companionBubble: (visible: boolean) => invoke<number>("companion_bubble", { visible }),
+  dragCompanion: () => invoke<void>("drag_companion"),
+  /** Starts dragging Fanta herself; her new spot is taken once the drag ends. */
+  companionDrag: () => invoke<void>("companion_drag"),
+  /** Resizes her window for a bubble; resolves to where she stands in it (see windows.rs). */
+  companionBubble: (visible: boolean) => invoke<CompanionLayout>("companion_bubble", { visible }),
   pluginsInfo: () => invoke<PluginInfo[]>("plugins_info"),
   appClis: () => invoke<AppCli[]>("app_clis"),
   pluginAddDesktop: () => invoke<void>("plugin_add_desktop"),
+  browserMode: () => invoke<BrowserMode>("browser_mode"),
+  browserUseMyChrome: (token?: string) => invoke<void>("browser_use_my_chrome", { token: token ?? null }),
+  browserUseSeparate: () => invoke<void>("browser_use_separate"),
   pluginsReload: () => invoke<void>("plugins_reload"),
   pluginAdd: (name: string, command: string, triggers: string) => invoke<void>("plugin_add", { name, command, triggers }),
   pluginRemove: (name: string) => invoke<void>("plugin_remove", { name }),
   pluginSetEnabled: (name: string, enabled: boolean) => invoke<void>("plugin_set_enabled", { name, enabled }),
+  pluginSetAutoApproveAll: (name: string, all: boolean) => invoke<void>("plugin_set_auto_approve_all", { name, all }),
   pluginSetAutoApprove: (name: string, tool: string, auto: boolean) =>
     invoke<void>("plugin_set_auto_approve", { name, tool, auto }),
   openConfigDir: () => invoke<void>("open_config_dir"),
@@ -245,6 +287,8 @@ export const api = {
   brainConfigure: (provider: Provider, model: string | null, background: boolean) =>
     invoke<void>("brain_configure", { provider, model, background }),
   brainModels: (provider: Provider, key?: string) => invoke<string[]>("brain_models", { provider, key }),
+  /** Saves an OpenAI-compatible endpoint's base URL; returns it tidied (e.g. without /chat/completions). */
+  brainSetCustomUrl: (url: string) => invoke<string>("brain_set_custom_url", { url }),
   /** Sends the user's own text to the Teams chat a message came from; returns the chat's name. */
   teamsReply: (notificationId: number, text: string) => invoke<string>("teams_reply", { notificationId, text }),
   soundsGet: () => invoke<boolean>("sounds_get"),

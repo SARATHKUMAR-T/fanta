@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, ApprovalRequest, FocusStatus, InboxItem, Incoming, parseTs, Persona, ReplyTarget } from "../api";
+import { api, ApprovalRequest, CompanionLayout, FocusFinished, FocusStatus, InboxItem, Incoming, parseTs, Persona, ReplyTarget } from "../api";
+import { celebration, Celebration } from "../ui/celebrate";
+import { Burst, Twinkles } from "../ui/kawaii";
 import Character from "./Character";
 import { NewMessage, UI_EVENTS, useMood } from "./useMood";
 import "./character.css";
 import "./companion.css";
 
 type Bubble = {
-  kind: "info" | "alert" | "message" | "team";
+  kind: "info" | "alert" | "message" | "team" | "celebrate";
   title?: string;
   meta?: string;
   /** Earlier messages in the same chat, shown above `text`. */
@@ -23,12 +24,17 @@ type Bubble = {
   reply?: ReplyTarget;
   /** An approval waiting for an answer. */
   approvalId?: number;
+  /** A timer just ran out: cheer, with what to do next. */
+  celebrate?: Celebration;
 };
 
 const BUBBLE_MS = 12_000;
 const MESSAGE_BUBBLE_MS = 16_000;
 const WATCH_BUBBLE_MS = 24_000;
+const QUIET_BUBBLE_MS = 9_000;
 const CONTEXT_LINES = 3;
+// Her figure (132px wide, 1.1 tall) plus the gap under her feet and above her head.
+const BUDDY_HEIGHT = 6 + 146 + 2;
 // Pixels the pointer may wobble during a click before it counts as a drag.
 const DRAG_THRESHOLD = 8;
 const CHAT_APPS = ["Teams", "Slack", "WhatsApp", "Discord"];
@@ -96,9 +102,11 @@ export default function Companion() {
   const press = useRef<{ x: number; y: number; dragging: boolean } | null>(null);
   const [voice, setVoice] = useState<"idle" | "listening" | "transcribing">("idle");
   const [speaking, setSpeaking] = useState(false);
-  // How far she stands right of the window's centre, when the window had to be
-  // pulled back on screen to fit a bubble; keeps her from jumping sideways.
-  const [shift, setShift] = useState(0);
+  // A little hop when she celebrates.
+  const [cheer, setCheer] = useState(false);
+  // Where she stands inside her window. Her window grows for a bubble, and near a
+  // screen edge it can't be centred on her; this keeps her drawn exactly where she was.
+  const [layout, setLayout] = useState<CompanionLayout | null>(null);
 
   async function say(b: Bubble | null, ms = BUBBLE_MS) {
     clearTimeout(bubbleTimer.current);
@@ -106,7 +114,7 @@ export default function Companion() {
     bubbleRef.current = b;
     if (b) {
       // Grow the window first so the bubble has room.
-      setShift((await api.companionBubble(true)) ?? 0);
+      setLayout(await api.companionBubble(true));
       setBubble(b);
       if (ms > 0) bubbleTimer.current = window.setTimeout(() => say(null), ms);
     } else {
@@ -114,7 +122,7 @@ export default function Companion() {
       // Shrink a moment later: another bubble often follows straight away (the next
       // approval), and shrinking then growing again made her bounce.
       shrinkTimer.current = window.setTimeout(() => {
-        if (!bubbleRef.current) api.companionBubble(false).then((dx) => setShift(dx ?? 0));
+        if (!bubbleRef.current) api.companionBubble(false).then(setLayout);
       }, 350);
     }
   }
@@ -128,11 +136,18 @@ export default function Companion() {
     const urgent = m.category === "urgent";
     const mode = persona.current?.notifications.bubbles ?? "messages";
     const focusing = focusRef.current?.active?.kind === "focus";
-    const wanted = urgent || (!focusing && (!!m.watched || (mode === "messages" && CHAT_APPS.includes(m.source))));
+    const wanted = urgent || !!m.watched || (mode === "messages" && CHAT_APPS.includes(m.source));
+    // With the panel open, the panel shows it instead (see Panel.tsx).
     if (mode === "off" || !wanted || panelOpenRef.current || pendingApprovals.current.size > 0) return;
     shown.current.set(m.id, urgent);
+    const b = messageBubble(m, { urgent, watched: m.watched, context: m.context }, bubbleRef.current);
+    if (focusing && !urgent) {
+      // During focus: still shown, but quietly - no excited reaction, and it goes sooner.
+      say({ ...b, meta: [b.meta, "Focus on"].filter(Boolean).join(" · ") }, QUIET_BUBBLE_MS);
+      return;
+    }
     emit(UI_EVENTS.newMessage, { kind: urgent ? "urgent" : m.watched ? "watched" : "message", text: m.text ?? m.body } satisfies NewMessage);
-    say(messageBubble(m, { urgent, watched: m.watched, context: m.context }, bubbleRef.current), m.watched ? WATCH_BUBBLE_MS : MESSAGE_BUBBLE_MS);
+    say(b, m.watched ? WATCH_BUBBLE_MS : MESSAGE_BUBBLE_MS);
   }
 
   /**
@@ -201,12 +216,22 @@ export default function Companion() {
     }
 
     const subs = [
+      // Also sent after a drag, when her window is re-fitted around her new spot.
+      listen<CompanionLayout>("companion://layout", (e) => setLayout(e.payload)),
       listen("focus://changed", refreshFocus),
       listen("inbox://changed", refreshInbox),
       listen<Incoming>("inbox://new", (e) => showIncoming(e.payload)),
       listen<string>("chat://proactive", (e) =>
         say({ kind: e.payload.startsWith("⏰") || e.payload.startsWith("📅") ? "alert" : "info", text: clip(e.payload) }),
       ),
+      listen<FocusFinished>("focus://finished", (e) => {
+        setCheer(true);
+        setTimeout(() => setCheer(false), 1600);
+        // With the panel open, the panel celebrates instead; an approval keeps its bubble.
+        if (panelOpenRef.current || pendingApprovals.current.size > 0) return;
+        const c = celebration(e.payload);
+        say({ kind: "celebrate", title: c.title, text: c.text, celebrate: c }, 18_000);
+      }),
       listen<ApprovalRequest>("approval://request", (e) => {
         pendingApprovals.current.add(e.payload.id);
         say({ kind: "alert", title: "Can I go ahead?", text: clip(e.payload.text, 180), approvalId: e.payload.id }, 0);
@@ -290,7 +315,7 @@ export default function Companion() {
     }
     if (Math.hypot(e.screenX - p.x, e.screenY - p.y) > DRAG_THRESHOLD) {
       p.dragging = true;
-      getCurrentWindow().startDragging();
+      api.companionDrag();
     }
   }
   function onPointerUp() {
@@ -300,6 +325,13 @@ export default function Companion() {
       dismissHint();
       api.togglePanel();
     }
+  }
+
+  /** Answers an approval and closes its bubble at once; the next one, if any, replaces it. */
+  function answer(id: number, approved: boolean) {
+    pendingApprovals.current.delete(id);
+    if (bubbleRef.current?.approvalId === id) say(null);
+    api.answerApproval(id, approved);
   }
 
   // Right-click = talk (or stop her talking).
@@ -314,10 +346,19 @@ export default function Companion() {
       });
   }
 
+  // Her feet: from the backend once it has placed her window, else the bottom centre.
+  const stageStyle: React.CSSProperties = layout ? { left: layout.x, top: layout.y } : { left: "50%", top: "100%" };
+  const below = !!layout?.below;
+  const speechStyle: React.CSSProperties & Record<`--${string}`, string> = {
+    // Above her: its bottom clears her head (her figure is ~145px tall, plus the gap under her feet).
+    ...(below ? { top: (layout?.y ?? 0) + 8 } : { bottom: `calc(100% - ${layout ? `${layout.y}px` : "100%"} + ${BUDDY_HEIGHT}px)` }),
+    "--tail-dx": `${layout?.dx ?? 0}px`,
+  };
+
   return (
     <div className="companion" onPointerMove={lookAt} onPointerLeave={() => setLook({ x: 0, y: 0 })}>
       {bubble && (
-        <div className={`speech ${bubble.kind}`} onClick={() => api.togglePanel()}>
+        <div className={`speech ${bubble.kind} ${below ? "below" : ""}`} style={speechStyle} onClick={() => api.togglePanel()}>
           <button
             className="speech-close"
             aria-label="Dismiss"
@@ -328,6 +369,13 @@ export default function Companion() {
           >
             ×
           </button>
+          {bubble.celebrate && (
+            <>
+              <Twinkles count={7} />
+              <Burst count={14} spread={80} big />
+              <div className={`speech-kaomoji tone-${bubble.celebrate.tone}`}>{bubble.celebrate.kaomoji}</div>
+            </>
+          )}
           {bubble.title && <div className="speech-title">{bubble.title}</div>}
           {bubble.meta && <div className="speech-meta">{bubble.meta}</div>}
           {!!bubble.context?.length && (
@@ -344,6 +392,32 @@ export default function Companion() {
             {bubble.text}
           </div>
           {!!bubble.more && <div className="speech-more">+{bubble.more} more · open chat</div>}
+          {bubble.celebrate && (bubble.celebrate.primary || bubble.celebrate.secondary) && (
+            <div className="speech-actions" onClick={(e) => e.stopPropagation()}>
+              {bubble.celebrate.primary && (
+                <button
+                  className="speech-btn primary"
+                  onClick={() => {
+                    bubble.celebrate!.primary!.run();
+                    say(null);
+                  }}
+                >
+                  {bubble.celebrate.primary.label}
+                </button>
+              )}
+              {bubble.celebrate.secondary && (
+                <button
+                  className="speech-btn"
+                  onClick={() => {
+                    bubble.celebrate!.secondary!.run();
+                    say(null);
+                  }}
+                >
+                  {bubble.celebrate.secondary.label}
+                </button>
+              )}
+            </div>
+          )}
           {(bubble.reply || bubble.approvalId) && (
             <div className="speech-actions" onClick={(e) => e.stopPropagation()}>
               {bubble.reply && (
@@ -360,10 +434,10 @@ export default function Companion() {
               )}
               {bubble.approvalId && (
                 <>
-                  <button className="speech-btn primary" onClick={() => api.answerApproval(bubble.approvalId!, true)}>
+                  <button className="speech-btn primary" onClick={() => answer(bubble.approvalId!, true)}>
                     Approve
                   </button>
-                  <button className="speech-btn" onClick={() => api.answerApproval(bubble.approvalId!, false)}>
+                  <button className="speech-btn" onClick={() => answer(bubble.approvalId!, false)}>
                     Not now
                   </button>
                 </>
@@ -373,10 +447,10 @@ export default function Companion() {
         </div>
       )}
 
+      <div className="stage" style={stageStyle}>
       <div
         ref={buddyRef}
-        className={`buddy ${panelOpen ? "open" : ""}`}
-        style={shift ? { translate: `${shift}px 0` } : undefined}
+        className={`buddy ${panelOpen ? "open" : ""} ${cheer ? "cheer" : ""}`}
         onPointerEnter={() => emit(UI_EVENTS.hover)}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -395,6 +469,7 @@ export default function Companion() {
         )}
         {voice !== "idle" && <span className={`mic-badge ${voice}`}>🎙️</span>}
         {hint && !bubble && <span className="hint">Click me!</span>}
+      </div>
       </div>
     </div>
   );

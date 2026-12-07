@@ -1,17 +1,24 @@
 .companion {
   position: fixed;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  padding-bottom: 6px;
   user-select: none;
   -webkit-user-select: none;
 }
 
+/* A point at her feet; the window is placed around it by windows.rs. */
+.stage {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.stage > .buddy {
+  position: absolute;
+  bottom: 6px;
+  left: 0;
+  translate: -50% 0;
+}
+
 .buddy {
-  position: relative;
   cursor: grab;
   filter: drop-shadow(0 6px 10px oklch(28.3% 0.141 291.089 / 0.32));
   transition: transform 0.18s ease;
@@ -87,14 +94,17 @@
 }
 
 .speech {
-  position: relative;
+  position: absolute;
+  left: 50%;
+  translate: -50% 0;
+  width: max-content;
   max-width: 290px;
-  margin: 0 10px 2px;
+  box-sizing: border-box;
   padding: 11px 26px 11px 14px;
   border-radius: 18px;
   background: #fff;
   color: oklch(28.3% 0.141 291.089);
-  font-family: "Nunito Variable", system-ui, sans-serif;
+  font-family: "Inter Variable", system-ui, sans-serif;
   font-size: 14px;
   font-weight: 600;
   line-height: 1.4;
@@ -119,13 +129,18 @@
   content: "";
   position: absolute;
   bottom: -7px;
-  left: 50%;
+  /* Points at her, even when the window couldn't be centred on her. */
+  left: clamp(22px, calc(50% + var(--tail-dx, 0px)), calc(100% - 22px));
   width: 14px;
   height: 14px;
   background: inherit;
   transform: translateX(-50%) rotate(45deg);
   border-radius: 3px;
 }
+/* No room above her (she's near the top of the screen): the bubble hangs below. */
+.speech.below::after { bottom: auto; top: -7px; }
+.speech.below { animation-name: bubble-in-below; }
+@keyframes bubble-in-below { from { opacity: 0; transform: translateY(-8px) scale(0.92); } to { opacity: 1; transform: none; } }
 .speech.alert { box-shadow: 0 10px 28px oklch(55% 0.2 27 / 0.32), inset 0 0 0 2px oklch(64% 0.21 27); animation: bubble-in 0.28s cubic-bezier(0.2, 1.4, 0.4, 1), alert-nudge 0.5s ease-in-out 0.3s 2; }
 .speech-close {
   position: absolute;
@@ -213,3 +228,38 @@
 }
 .speech-btn.primary { background: linear-gradient(135deg, oklch(54.1% 0.281 293.009), oklch(28.3% 0.141 291.089)); color: #fff; }
 .speech-btn:active { transform: scale(0.97); }
+
+/* ---------- a timer ran out: celebrate! ---------- */
+.speech.celebrate {
+  overflow: visible;
+  padding-top: 12px;
+  background: linear-gradient(160deg, #fff 30%, oklch(96% 0.03 355) 75%, oklch(95% 0.035 300));
+  box-shadow: 0 12px 32px oklch(60% 0.15 340 / 0.32), inset 0 0 0 2px oklch(82% 0.1 350);
+  animation: bubble-in 0.32s cubic-bezier(0.2, 1.5, 0.4, 1), celebrate-wiggle 0.6s ease-in-out 0.35s 2;
+}
+.speech.celebrate::after { background: oklch(96% 0.03 340); }
+.speech.celebrate > :not(.kw-layer):not(.kw-burst) { position: relative; z-index: 1; }
+.speech-kaomoji {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+  background: linear-gradient(90deg, oklch(66% 0.2 355), oklch(54% 0.24 293));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: kaomoji-bounce 0.9s cubic-bezier(0.3, 1.6, 0.5, 1) both;
+}
+.speech-kaomoji.tone-goal { background: linear-gradient(90deg, oklch(72% 0.17 70), oklch(66% 0.2 355), oklch(54% 0.24 293)); -webkit-background-clip: text; background-clip: text; }
+.speech-kaomoji.tone-back { background: linear-gradient(90deg, oklch(58% 0.14 160), oklch(54% 0.24 293)); -webkit-background-clip: text; background-clip: text; }
+.speech.celebrate .speech-title { font-size: 15px; color: oklch(40% 0.2 300); }
+.speech.celebrate .speech-btn.primary { background: linear-gradient(135deg, oklch(70% 0.17 355), oklch(54% 0.24 293)); }
+.speech.celebrate .speech-text { -webkit-line-clamp: 4; }
+@keyframes kaomoji-bounce { 0% { transform: scale(0.3) translateY(8px); opacity: 0; } 60% { transform: scale(1.12) translateY(-2px); opacity: 1; } 100% { transform: none; } }
+@keyframes celebrate-wiggle { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-2deg); } 75% { transform: rotate(2deg); } }
+.buddy.cheer { animation: buddy-hop 0.8s cubic-bezier(0.3, 1.4, 0.5, 1) 2; }
+@keyframes buddy-hop { 0%, 100% { transform: translateY(0); } 35% { transform: translateY(-16px) rotate(-3deg); } 60% { transform: translateY(0) scale(1.04, 0.96); } }
+@media (prefers-reduced-motion: reduce) {
+  .speech.celebrate, .speech-kaomoji, .buddy.cheer { animation: none !important; }
+}

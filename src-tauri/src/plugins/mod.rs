@@ -71,6 +71,8 @@ struct ServerConfig {
     url: Option<String>,
     disabled: bool,
     auto_approve: Vec<String>,
+    /// Every tool runs without asking ("Auto" in Settings).
+    auto_approve_all: bool,
     triggers: Vec<String>,
 }
 
@@ -88,6 +90,7 @@ fn parse_server(v: &Value) -> ServerConfig {
         url: v["url"].as_str().or(v["serverUrl"].as_str()).map(String::from),
         disabled: v["disabled"].as_bool().unwrap_or(false),
         auto_approve: strings("autoApprove"),
+        auto_approve_all: v["autoApproveAll"].as_bool().unwrap_or(false),
         triggers: strings("triggers"),
     }
 }
@@ -148,18 +151,34 @@ pub struct PluginInfo {
     pub command: String,
     pub triggers: Vec<String>,
     pub tools: Vec<ToolInfo>,
+    /// Every action runs without asking.
+    pub auto_all: bool,
     pub log: Vec<String>,
+}
+
+/// Which tools run without asking. Kept apart from the config so changing it
+/// takes effect at once without restarting the plugin.
+#[derive(Default)]
+struct AutoApprove {
+    all: bool,
+    tools: Vec<String>,
 }
 
 struct Plugin {
     name: String,
     config: ServerConfig,
+    auto: Mutex<AutoApprove>,
     status: Mutex<(String, Option<String>)>,
     tools: Mutex<Vec<McpTool>>,
     conn: Mutex<Option<Arc<Connection>>>,
 }
 
 impl Plugin {
+    fn auto_approves(&self, tool: &str) -> bool {
+        let a = self.auto.lock().unwrap();
+        a.all || a.tools.iter().any(|t| t == tool)
+    }
+
     fn set_status(&self, status: &str, detail: Option<String>) {
         *self.status.lock().unwrap() = (status.to_string(), detail);
     }
@@ -196,9 +215,10 @@ impl Plugin {
                     name: t.name.clone(),
                     description: t.description.clone(),
                     read_only: t.read_only,
-                    auto_approve: self.config.auto_approve.contains(&t.name),
+                    auto_approve: self.auto_approves(&t.name),
                 })
                 .collect(),
+            auto_all: self.auto.lock().unwrap().all,
             log: self.conn.lock().unwrap().as_ref().map(|c| c.stderr_lines()).unwrap_or_default(),
         }
     }
@@ -231,11 +251,14 @@ pub async fn reload(app: &AppHandle) -> anyhow::Result<()> {
     for (name, v) in servers(&cfg) {
         let plugin = Arc::new(Plugin {
             config: parse_server(&v),
+            auto: Mutex::new(AutoApprove::default()),
             name: name.clone(),
             status: Mutex::new(("starting".into(), None)),
             tools: Mutex::new(vec![]),
             conn: Mutex::new(None),
         });
+        *plugin.auto.lock().unwrap() =
+            AutoApprove { all: plugin.config.auto_approve_all, tools: plugin.config.auto_approve.clone() };
         host.plugins.lock().unwrap().insert(name, plugin.clone());
         if plugin.config.disabled {
             plugin.set_status("disabled", None);
@@ -383,7 +406,7 @@ impl Host {
     /// `None` if no approval is needed; otherwise what the approval card should say.
     pub fn approval_text(&self, exposed: &str, args: &Value) -> Option<String> {
         let (p, t) = self.resolve(exposed)?;
-        if t.read_only || p.config.auto_approve.contains(&t.name) {
+        if t.read_only || p.auto_approves(&t.name) {
             return None;
         }
         if let Some(action) = describe_action(&t.name, args) {
@@ -469,18 +492,58 @@ pub fn set_enabled(name: &str, enabled: bool) -> anyhow::Result<()> {
     })
 }
 
-pub fn set_auto_approve(name: &str, tool: &str, auto: bool) -> anyhow::Result<()> {
+impl Host {
+    /// Lets one tool run without asking (or not). Saved to mcp.json and applied at
+    /// once, without restarting the plugin. Turning one tool off while "Auto" is on
+    /// switches to a custom list of everything else.
+    pub fn set_auto_approve(&self, name: &str, tool: &str, auto: bool) -> anyhow::Result<()> {
+        let plugin = self
+            .plugins
+            .lock()
+            .unwrap()
+            .get(name)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no plugin named '{name}'"))?;
+        let known: Vec<String> =
+            plugin.tools.lock().unwrap().iter().filter(|t| !t.read_only).map(|t| t.name.clone()).collect();
+        let next = {
+            let a = plugin.auto.lock().unwrap();
+            let mut list = if a.all { known } else { a.tools.clone() };
+            list.retain(|t| t != tool);
+            if auto {
+                list.push(tool.to_string());
+            }
+            AutoApprove { all: false, tools: list }
+        };
+        save_auto_approve(name, &next)?;
+        *plugin.auto.lock().unwrap() = next;
+        Ok(())
+    }
+
+    /// "Auto" (every action runs without asking) or "Ask first" (every action asks).
+    pub fn set_auto_approve_all(&self, name: &str, all: bool) -> anyhow::Result<()> {
+        let plugin = self
+            .plugins
+            .lock()
+            .unwrap()
+            .get(name)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no plugin named '{name}'"))?;
+        let next = AutoApprove { all, tools: vec![] };
+        save_auto_approve(name, &next)?;
+        *plugin.auto.lock().unwrap() = next;
+        Ok(())
+    }
+}
+
+fn save_auto_approve(name: &str, a: &AutoApprove) -> anyhow::Result<()> {
     edit_server(name, |e| {
-        let mut list: Vec<String> = e
-            .get("autoApprove")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
-            .unwrap_or_default();
-        list.retain(|t| t != tool);
-        if auto {
-            list.push(tool.to_string());
+        e.insert("autoApprove".into(), json!(a.tools));
+        if a.all {
+            e.insert("autoApproveAll".into(), json!(true));
+        } else {
+            e.remove("autoApproveAll");
         }
-        e.insert("autoApprove".into(), json!(list));
     })
 }
 
@@ -519,6 +582,66 @@ pub fn add(name: &str, command_line: &str, triggers: &str) -> anyhow::Result<()>
     }
     servers.insert(name.to_string(), entry);
     write_config(&cfg)
+}
+
+/// The Playwright MCP build Fanta uses for the browser plugin.
+const PLAYWRIGHT_MCP: &str = "@playwright/mcp@0.0.83";
+const BROWSER_TOKEN_ENV: &str = "PLAYWRIGHT_MCP_EXTENSION_TOKEN";
+const BROWSER_TRIGGERS: [&str; 10] =
+    ["web", "browser", "site", "website", "page", "open", "search", "google", "url", "link"];
+
+/// How the browser plugin reaches a browser: the user's own Chrome (through the
+/// Playwright Extension, so their profile, logins and tabs are used) or a separate one.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct BrowserMode {
+    pub installed: bool,
+    pub uses_my_chrome: bool,
+    pub has_token: bool,
+}
+
+pub fn browser_mode() -> anyhow::Result<BrowserMode> {
+    let cfg = read_config()?;
+    let Some(entry) = servers(&cfg).remove("browser") else {
+        return Ok(BrowserMode { installed: false, uses_my_chrome: false, has_token: false });
+    };
+    let c = parse_server(&entry);
+    Ok(BrowserMode {
+        installed: true,
+        uses_my_chrome: c.args.iter().any(|a| a == "--extension"),
+        has_token: c.env.get(BROWSER_TOKEN_ENV).is_some_and(|t| !t.trim().is_empty()),
+    })
+}
+
+/// Points the browser plugin at the user's running Chrome (adding the plugin if needed).
+/// `token` from the extension skips the per-connection approval; None keeps any saved one.
+pub fn use_my_chrome(token: Option<&str>) -> anyhow::Result<()> {
+    let mut cfg = read_config()?;
+    let servers =
+        cfg["mcpServers"].as_object_mut().ok_or_else(|| anyhow::anyhow!("mcp.json has no mcpServers object"))?;
+    let entry = servers.entry("browser").or_insert_with(|| json!({ "triggers": BROWSER_TRIGGERS }));
+    let e = entry.as_object_mut().ok_or_else(|| anyhow::anyhow!("the browser plugin entry isn't an object"))?;
+    e.insert("command".into(), json!("npx"));
+    e.insert("args".into(), json!(["-y", PLAYWRIGHT_MCP, "--extension"]));
+    e.remove("url");
+    if let Some(t) = token.map(str::trim) {
+        let env = e.entry("env").or_insert_with(|| json!({}));
+        if let Some(env) = env.as_object_mut() {
+            if t.is_empty() {
+                env.remove(BROWSER_TOKEN_ENV);
+            } else {
+                env.insert(BROWSER_TOKEN_ENV.into(), json!(t));
+            }
+        }
+    }
+    write_config(&cfg)
+}
+
+/// Back to a separate Chromium window with its own profile kept in Fanta's config folder.
+pub fn use_separate_browser() -> anyhow::Result<()> {
+    let dir = persona::config_dir().join("browser").to_string_lossy().to_string();
+    edit_server("browser", |e| {
+        e.insert("args".into(), json!(["-y", PLAYWRIGHT_MCP, "--user-data-dir", dir]));
+    })
 }
 
 pub fn remove(name: &str) -> anyhow::Result<()> {

@@ -199,6 +199,258 @@ fn command_cwd(args: &Value) -> anyhow::Result<PathBuf> {
     Ok(cwd)
 }
 
+/// Commands run without asking, except ones that delete something: those need an OK.
+/// Returns the approval text, or None to just run it.
+pub fn approve_command(args: &Value) -> anyhow::Result<Option<String>> {
+    let text = describe_command(args)?;
+    let command = arg_str(args, "command").unwrap_or_default();
+    Ok(deletes(command).map(|why| format!("This deletes something ({why}).\n{text}")))
+}
+
+/// Writing runs without asking, except replacing a file that already has content.
+pub fn approve_write(args: &Value) -> anyhow::Result<Option<String>> {
+    let path = allowed_path(arg_str(args, "path").ok_or_else(|| anyhow::anyhow!("path is required"))?)?;
+    let append = args.get("append").and_then(Value::as_bool).unwrap_or(false);
+    let has_content = std::fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false);
+    if append || !has_content {
+        return Ok(None);
+    }
+    Ok(Some(format!("This replaces what's in the file now.\n{}", describe_write(args)?)))
+}
+
+/// Splits a shell line into simple commands at ; & | && || newlines, ( ) $( and backticks,
+/// keeping quoted text intact.
+fn shell_segments(line: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut nested = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => {
+                quote = None;
+                out.last_mut().unwrap().push(c);
+            }
+            (Some('\''), _) => out.last_mut().unwrap().push(c),
+            (_, '\\') => {
+                out.last_mut().unwrap().push(c);
+                if let Some(n) = chars.next() {
+                    out.last_mut().unwrap().push(n);
+                }
+            }
+            // $( … ) inside double quotes still runs a command: check it on its own
+            (Some('"'), '$') if chars.peek() == Some(&'(') => {
+                chars.next();
+                let mut depth = 1;
+                let mut inner = String::new();
+                for n in chars.by_ref() {
+                    depth += match n {
+                        '(' => 1,
+                        ')' => -1,
+                        _ => 0,
+                    };
+                    if depth == 0 {
+                        break;
+                    }
+                    inner.push(n);
+                }
+                nested.extend(shell_segments(&inner));
+            }
+            (Some(_), _) => out.last_mut().unwrap().push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                out.last_mut().unwrap().push(c);
+            }
+            (None, ';' | '&' | '|' | '\n' | '(' | ')' | '`') => out.push(String::new()),
+            (None, '$') if chars.peek() == Some(&'(') => {
+                chars.next();
+                out.push(String::new());
+            }
+            (None, _) => out.last_mut().unwrap().push(c),
+        }
+    }
+    out.extend(nested);
+    out.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+/// Programs that only wrap another command; the real program comes after them.
+const WRAPPERS: &[&str] = &[
+    "sudo", "doas", "env", "nice", "nohup", "time", "command", "builtin", "exec", "xargs", "stdbuf", "ionice",
+    "timeout", "unbuffer", "chronic",
+];
+/// Programs whose whole job is removing things.
+const REMOVERS: &[&str] = &[
+    "rm",
+    "rmdir",
+    "unlink",
+    "shred",
+    "srm",
+    "wipe",
+    "trash",
+    "trash-put",
+    "trash-rm",
+    "trash-empty",
+    "wipefs",
+    "mkfs",
+    "truncate",
+];
+/// Subcommands that remove things, for tools like git, docker, apt, npm, kubectl, gio…
+const REMOVE_VERBS: &[&str] = &[
+    "rm",
+    "rmi",
+    "trash",
+    "remove",
+    "delete",
+    "del",
+    "uninstall",
+    "purge",
+    "prune",
+    "drop",
+    "destroy",
+    "clean",
+    "clear",
+    "autoremove",
+    "erase",
+];
+/// Delete calls inside inline scripts (python -c, node -e, perl -e…).
+const SCRIPT_DELETES: &[&str] = &[
+    "rmtree",
+    "os.remove",
+    "os.unlink",
+    "os.rmdir",
+    "unlink(",
+    "unlinkSync",
+    "rmSync",
+    "rmdirSync",
+    "fs.rm(",
+    ".unlink(",
+    "remove_dir",
+    "File.delete",
+    "FileUtils.rm",
+];
+
+/// Why a command line deletes something, if it does. Errs on the side of asking:
+/// anything it can't read with confidence (eval, sudo, unparseable quoting) counts.
+pub fn deletes(line: &str) -> Option<String> {
+    for seg in shell_segments(line) {
+        let Ok(words) = shell_words::split(&seg) else {
+            return Some("couldn't read the command".into());
+        };
+        if let Some(why) = segment_deletes(&words) {
+            return Some(why);
+        }
+    }
+    None
+}
+
+fn segment_deletes(words: &[String]) -> Option<String> {
+    let mut i = 0;
+    // Skip VAR=value prefixes and wrapper programs (with their own flags/arguments).
+    while i < words.len() {
+        let w = words[i].as_str();
+        let name = w.rsplit('/').next().unwrap_or(w);
+        if w.contains('=') && !w.starts_with('-') && !w.starts_with('=') {
+            i += 1;
+        } else if name == "sudo" || name == "doas" {
+            return Some("runs as administrator".into());
+        } else if WRAPPERS.contains(&name) {
+            i += 1;
+            // flags and numeric/duration arguments of the wrapper (xargs -0 -n1, timeout 5s, nice -n 10)
+            while i < words.len()
+                && (words[i].starts_with('-') || words[i].chars().next().is_some_and(|c| c.is_ascii_digit()))
+            {
+                i += 1;
+            }
+        } else {
+            break;
+        }
+    }
+    let prog_path = words.get(i)?;
+    let prog = prog_path.rsplit('/').next().unwrap_or(prog_path).to_string();
+    let rest = &words[i + 1..];
+    let has = |f: &str| rest.iter().any(|a| a == f);
+    let first_arg = rest.iter().find(|a| !a.starts_with('-')).map(String::as_str);
+
+    if prog == "eval" || prog == "source" || prog == "." {
+        return Some(format!("{prog} runs other commands"));
+    }
+    if REMOVERS.contains(&prog.as_str()) || prog.starts_with("mkfs.") {
+        return Some(prog.clone());
+    }
+    // A shell running a script string: check that string too.
+    if ["sh", "bash", "zsh", "dash", "fish", "ksh"].contains(&prog.as_str()) {
+        if let Some(pos) =
+            rest.iter().position(|a| a == "-c" || (a.starts_with('-') && !a.starts_with("--") && a.contains('c')))
+        {
+            return rest.get(pos + 1).and_then(|script| deletes(script));
+        }
+        // `curl … | sh` and `bash script.sh`: can't see what it does
+        return Some(format!("runs a {prog} script"));
+    }
+    if ["python", "python3", "node", "perl", "ruby", "php", "deno", "bun"]
+        .iter()
+        .any(|p| prog == *p || prog.starts_with(&format!("{p}.")))
+    {
+        let code = rest.join(" ");
+        if let Some(hit) = SCRIPT_DELETES.iter().find(|d| code.contains(*d)) {
+            return Some(format!("script calls {}", hit.trim_end_matches('(')));
+        }
+        return None;
+    }
+    match prog.as_str() {
+        "find" if rest.iter().any(|a| a == "-delete") => return Some("find -delete".into()),
+        "find"
+            if rest.windows(2).any(|w| {
+                ["-exec", "-execdir", "-ok", "-okdir"].contains(&w[0].as_str()) && segment_deletes(&w[1..]).is_some()
+            }) =>
+        {
+            return Some("find runs rm".into())
+        }
+        "rsync" if rest.iter().any(|a| a.starts_with("--delete") || a == "--remove-source-files") => {
+            return Some("rsync --delete".into())
+        }
+        "dd" if rest.iter().any(|a| a.starts_with("of=")) => return Some("dd writes over a file or disk".into()),
+        "mv" if rest.last().is_some_and(|d| d == "/dev/null") => return Some("mv to /dev/null".into()),
+        "crontab" if has("-r") => return Some("crontab -r".into()),
+        "git" => {
+            let sub = first_arg.unwrap_or_default();
+            if sub == "reset" && has("--hard") {
+                return Some("git reset --hard".into());
+            }
+            if sub == "branch" && rest.iter().any(|a| a == "-D" || a == "-d" || a == "--delete") {
+                return Some("git branch delete".into());
+            }
+            if (sub == "checkout" || sub == "restore") && (has("--") || has(".")) {
+                return Some(format!("git {sub} discards changes"));
+            }
+            if sub == "push"
+                && rest.iter().any(|a| a == "--force" || a == "-f" || a == "--delete" || a.starts_with("--force"))
+            {
+                return Some("git push --force/--delete".into());
+            }
+            if sub == "stash" && rest.iter().any(|a| a == "drop" || a == "clear") {
+                return Some("git stash drop".into());
+            }
+        }
+        _ => {}
+    }
+    // `docker rm`, `apt purge`, `npm uninstall`, `kubectl delete`, `gio trash`, `gh repo delete`…
+    // (only subcommands, so `ls clean` or `cat delete.txt` don't count)
+    let subcommands =
+        rest.iter().take_while(|a| !a.contains('/') && !a.contains('.')).filter(|a| !a.starts_with('-')).take(3);
+    for sub in subcommands {
+        if REMOVE_VERBS.contains(&sub.as_str())
+            && !matches!(
+                prog.as_str(),
+                "ls" | "cat" | "echo" | "printf" | "grep" | "rg" | "head" | "tail" | "less" | "man" | "which" | "type"
+            )
+        {
+            return Some(format!("{prog} {sub}"));
+        }
+    }
+    None
+}
+
 pub fn describe_command(args: &Value) -> anyhow::Result<String> {
     let command = arg_str(args, "command").ok_or_else(|| anyhow::anyhow!("command is required"))?;
     if SECRET_DIRS.iter().chain(SECRET_FILES).any(|s| command.contains(s)) || command.contains("secret-tool") {
@@ -343,6 +595,68 @@ pub fn open_app(args: &Value) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn everyday_commands_run_without_asking() {
+        for cmd in [
+            "ls -la ~/Downloads",
+            "df -h && free -m",
+            "git status; git log --oneline -5",
+            "cat notes/delete.txt | grep todo",
+            "echo \"today is $(date)\"",
+            "find . -name '*.log' -mtime +7",
+            "mkdir -p ~/projects/new && cp a.txt ~/projects/new/",
+            "python3 -c 'print(1+1)'",
+            "npm install && npm run build",
+            "ps aux | sort -k3 -r | head",
+            "grep -rn delete src/",
+            "tar czf backup.tgz ~/notes 2>&1",
+        ] {
+            assert_eq!(deletes(cmd), None, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn deleting_commands_ask_first() {
+        for cmd in [
+            "rm -rf build",
+            "cd /tmp && rm old.txt",
+            "ls | xargs rm",
+            "find . -name '*.tmp' -delete",
+            "find . -name '*.tmp' -exec rm {} \\;",
+            "/bin/rm a",
+            "FOO=1 rm a",
+            "bash -c 'rm -rf ~/x'",
+            "sh -c \"echo hi; rmdir empty\"",
+            "echo $(rm a)",
+            "echo \"$(rm a)\"",
+            "sudo apt install vim",
+            "apt purge vim",
+            "docker rm -f web",
+            "docker system prune -a",
+            "kubectl delete pod x",
+            "npm uninstall left-pad",
+            "pip uninstall requests",
+            "git clean -fdx",
+            "git reset --hard HEAD~1",
+            "git branch -D feature",
+            "git push --force origin main",
+            "git checkout -- .",
+            "gio trash file.txt",
+            "trash-put file.txt",
+            "rsync -a --delete src/ dst/",
+            "python3 -c 'import shutil; shutil.rmtree(\"x\")'",
+            "node -e \"require('fs').rmSync('x', {recursive: true})\"",
+            "eval \"$CMD\"",
+            "curl -s https://x.sh | sh",
+            "crontab -r",
+            "shred -u secret.txt",
+            "truncate -s 0 log.txt",
+            "timeout 5 rm a",
+        ] {
+            assert!(deletes(cmd).is_some(), "{cmd} should ask");
+        }
+    }
 
     #[test]
     fn paths_stay_home_and_skip_secrets() {

@@ -1,9 +1,11 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { api, ApprovalRequest, ReplyTarget } from "../api";
 import Character from "../companion/Character";
 import { UI_EVENTS } from "../companion/useMood";
-import { MicIcon, SendIcon, ShieldIcon, StopIcon } from "../ui/Icons";
+import { CalendarIcon, CheckIcon, CloseIcon, InboxIcon, MicIcon, ReplyIcon, SendIcon, ShieldIcon, StopIcon, TomatoIcon } from "../ui/Icons";
+import Markdown from "../ui/Markdown";
+import { Petals, Sparkle, Twinkles, useBurst } from "../ui/kawaii";
 
 type VoiceState = "idle" | "listening" | "transcribing";
 
@@ -12,36 +14,18 @@ type Msg =
   | { role: "approval"; id: number; content: string; state: "pending" | "approved" | "declined" };
 
 const SUGGESTIONS = [
-  { icon: "🗓️", text: "Plan my day" },
-  { icon: "🎯", text: "Start a focus block" },
-  { icon: "📥", text: "What did I miss?" },
-  { icon: "📅", text: "What's on tomorrow?" },
+  { icon: <CalendarIcon size={16} />, text: "Plan my day" },
+  { icon: <TomatoIcon size={16} />, text: "Start a focus block" },
+  { icon: <InboxIcon size={16} />, text: "What did I miss?" },
+  { icon: <CalendarIcon size={16} />, text: "What's on tomorrow?" },
 ];
 
 function greeting() {
   const h = new Date().getHours();
   if (h < 5) return "Up late?";
-  if (h < 12) return "Good morning!";
-  if (h < 17) return "Good afternoon!";
-  return "Good evening!";
-}
-
-/** Renders https links as tappable chips that open in the browser. */
-function Linkified({ text }: { text: string }) {
-  const parts = text.split(/(https:\/\/\S+)/g);
-  return (
-    <>
-      {parts.map((p, i) =>
-        p.startsWith("https://") ? (
-          <a key={i} href="#" className="link-chip" onClick={(e) => (e.preventDefault(), api.openLink(p))}>
-            {p.includes("teams.microsoft.com") ? "Join in Teams ↗" : new URL(p).hostname + " ↗"}
-          </a>
-        ) : (
-          <Fragment key={i}>{p}</Fragment>
-        ),
-      )}
-    </>
-  );
+  if (h < 12) return "Good morning";
+  if (h < 17) return "Good afternoon";
+  return "Good evening";
 }
 
 export default function Chat({ name }: { name: string }) {
@@ -66,6 +50,8 @@ export default function Chat({ name }: { name: string }) {
   );
   // Event listeners are registered once, so they reach the latest send() through a ref.
   const sendRef = useRef<(text: string, byVoice: boolean) => void>(() => {});
+  // a little "kira!" from the send button each time a message goes out
+  const [sendBursts, fireSend] = useBurst({ count: 7, spread: 26 });
 
   useEffect(() => {
     api.history().then((h) => setMessages(h.map((m) => ({ role: m.role as "user" | "assistant", content: m.content }))));
@@ -133,7 +119,7 @@ export default function Chat({ name }: { name: string }) {
         ...prev,
         {
           role: "assistant",
-          content: `📋 Copied your reply and opened Teams - paste it into ${target.chat ? `“${target.chat}”` : `your chat with ${target.sender}`}. To let me send it for you next time, connect Microsoft in Settings.`,
+          content: `Copied your reply and opened Teams - paste it into ${target.chat ? `“${target.chat}”` : `your chat with ${target.sender}`}. To let me send it for you next time, connect Microsoft in Settings.`,
         },
       ]);
       setDraft("");
@@ -160,7 +146,9 @@ export default function Chat({ name }: { name: string }) {
     const text = (textArg ?? draft).trim();
     if (!text || busy) return;
     if (replyTo && !byVoice) return sendReply(replyTo, text);
+    fireSend();
     setDraft("");
+    if (inputRef.current) inputRef.current.style.height = "auto";
     setBusy(true);
     setMessages((prev) => [...prev, { role: "user", content: text }]);
     emit(UI_EVENTS.userMessage, text);
@@ -217,13 +205,17 @@ export default function Chat({ name }: { name: string }) {
       <div className="messages">
         {messages.length === 0 && (
           <div className="welcome">
-            <Character mood="happy" size={112} />
+            <div className="welcome-art">
+              <Petals count={6} />
+              <Twinkles count={8} />
+              <Character mood="happy" size={96} />
+            </div>
             <h2>{greeting()}</h2>
-            <p>I'm {name}. I'll keep your tasks, focus and messages in check. What should we tackle?</p>
+            <p>I'm {name}. I keep your tasks, focus and messages in check. What should we start with?</p>
             <div className="suggestions">
               {SUGGESTIONS.map((s) => (
                 <button key={s.text} onClick={() => send(s.text)}>
-                  <span>{s.icon}</span>
+                  {s.icon}
                   {s.text}
                 </button>
               ))}
@@ -236,7 +228,7 @@ export default function Chat({ name }: { name: string }) {
             return (
               <div key={i} className={`approval ${m.state}`}>
                 <div className="approval-head">
-                  <ShieldIcon size={16} /> {name} needs your OK
+                  <ShieldIcon size={15} /> {name} needs your approval
                 </div>
                 <div className="approval-text">{m.content}</div>
                 {m.state === "pending" ? (
@@ -249,7 +241,15 @@ export default function Chat({ name }: { name: string }) {
                     </button>
                   </div>
                 ) : (
-                  <div className="approval-result">{m.state === "approved" ? "✓ Approved" : "Skipped"}</div>
+                  <div className="approval-result">
+                    {m.state === "approved" ? (
+                      <>
+                        <CheckIcon size={14} /> Approved
+                      </>
+                    ) : (
+                      "Skipped"
+                    )}
+                  </div>
                 )}
               </div>
             );
@@ -265,27 +265,44 @@ export default function Chat({ name }: { name: string }) {
           const prevSame = messages[i - 1]?.role === m.role;
           return (
             <div key={i} className={`row ${mine ? "mine" : "theirs"} ${prevSame ? "grouped" : ""}`}>
-              {!mine && <div className="avatar-sm">{!prevSame && <Character mood="idle" size={30} face />}</div>}
-              <div className="bubble">
-                <Linkified text={m.content} />
-              </div>
+              {!mine && (
+                <div className="avatar-wrap">
+                  <div className="avatar-sm">{!prevSame && <Character mood="idle" size={26} face />}</div>
+                  {!prevSame && <Sparkle size={10} tone="pink" className="avatar-kira kw-pop" />}
+                </div>
+              )}
+              <div className="bubble">{mine ? m.content : <Markdown text={m.content} />}</div>
             </div>
           );
         })}
 
         {waiting && (
           <div className="row theirs">
-            <div className="avatar-sm">
-              <Character mood="thinking" size={30} face />
+            <div className="avatar-wrap">
+              <div className="avatar-sm">
+                <Character mood="thinking" size={26} face />
+              </div>
             </div>
             <div className="bubble typing">
-              {toolNote ? <span className="tool-note">{toolNote}…</span> : <span className="dots"><i /><i /><i /></span>}
+              {toolNote ? (
+                <span className="tool-note">
+                  <Sparkle size={10} tone="gold" className="kw-spin" /> {toolNote}…
+                </span>
+              ) : (
+                <span className="dots stars" aria-label="Thinking">
+                  <Sparkle size={11} tone="pink" />
+                  <Sparkle size={11} tone="accent" />
+                  <Sparkle size={11} tone="gold" />
+                </span>
+              )}
             </div>
           </div>
         )}
         {voiceSetup && (
           <div className="voice-setup">
-            <div className="voice-setup-title">🎙️ Talk to {name}</div>
+            <div className="voice-setup-title">
+              <MicIcon size={16} /> Talk to {name}
+            </div>
             <p>
               Speech runs fully on this computer - nothing is sent anywhere. It needs a one-time download of about 230 MB (speech recognition and{" "}
               {name}'s voice).
@@ -311,21 +328,24 @@ export default function Chat({ name }: { name: string }) {
         <div className="reply-chip">
           <div className="reply-chip-body">
             <div className="reply-chip-to">
-              ↩ Reply on Teams to <b>{replyTo.sender}</b>
-              {replyTo.chat && <span className="muted"> in {replyTo.chat}</span>}
+              <ReplyIcon size={14} />
+              <span>
+                Reply on Teams to <b>{replyTo.sender}</b>
+                {replyTo.chat && <span className="muted"> in {replyTo.chat}</span>}
+              </span>
             </div>
             <div className="reply-chip-quote">“{replyTo.text}”</div>
             {!teamsConnected && (
               <div className="reply-chip-setup">
-                Not connected yet - Send will copy your reply and open Teams.{" "}
+                Not connected yet, so Send copies your reply and opens Teams.{" "}
                 <button className="btn link small" onClick={() => emit("ui://open-settings")}>
-                  Connect Microsoft to send directly →
+                  Connect Microsoft
                 </button>
               </div>
             )}
           </div>
-          <button className="icon-btn" title="Cancel reply" onClick={() => setReplyTo(null)}>
-            ×
+          <button className="icon-btn" title="Cancel reply" aria-label="Cancel reply" onClick={() => setReplyTo(null)}>
+            <CloseIcon size={15} />
           </button>
         </div>
       )}
@@ -344,7 +364,7 @@ export default function Chat({ name }: { name: string }) {
                 <i key={i} style={{ height: `${6 + Math.min(1, level * 2.2) * 18 * k}px` }} />
               ))}
             </span>
-            <span>{voice === "listening" ? "Listening… (click when done)" : "Got it, thinking…"}</span>
+            <span>{voice === "listening" ? "Listening… click when done" : "Thinking…"}</span>
           </div>
         ) : (
         <textarea
@@ -362,7 +382,7 @@ export default function Chat({ name }: { name: string }) {
               emit(UI_EVENTS.typing);
             }
             e.target.style.height = "auto";
-            e.target.style.height = Math.min(e.target.scrollHeight, 120) + "px";
+            e.target.style.height = Math.min(e.target.scrollHeight, 140) + "px";
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
@@ -373,13 +393,14 @@ export default function Chat({ name }: { name: string }) {
         />
         )}
         {voiceNote && <div className="voice-note">{voiceNote}</div>}
+        <span className="send-burst">{sendBursts}</span>
         {busy ? (
           <button type="button" className="send stop" onClick={() => { api.chatStop(); if (speaking) api.voiceStop(); }} title="Stop" aria-label="Stop">
-            <StopIcon size={18} />
+            <StopIcon size={16} />
           </button>
         ) : draft.trim() ? (
-          <button className="send" aria-label="Send">
-            <SendIcon size={18} />
+          <button className="send" aria-label="Send" title="Send (Enter)">
+            <SendIcon size={17} />
           </button>
         ) : (
           <button

@@ -7,19 +7,22 @@ const ts = (minsFromNow: number) => {
 };
 const params = new URLSearchParams(location.search);
 const empty = params.has("empty");
-const focusing = params.has("focus");
+const focusing = params.has("focus") || params.has("brk");
 
 const data: Record<string, (args: any) => unknown> = {
   brain_models: () => ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"],
   panel_expanded: () => params.has("expanded"),
+  browser_mode: () => ({ installed: true, uses_my_chrome: true, has_token: false }),
+  app_clis: () => [],
   get_persona: () => ({ name: "Fanta", tagline: "your calm focus coach", model: "qwen3:4b-instruct", notifications: { bubbles: "messages" } }),
   brain_status: () => ({
-    provider: "anthropic",
+    provider: params.get("provider") ?? "anthropic",
     model: "claude-opus-5-5",
     background: false,
-    keys: { anthropic: true, openai: false, gemini: false },
-    models: { anthropic: "claude-opus-5-5", openai: "", gemini: "" },
+    keys: { anthropic: true, openai: false, gemini: false, custom: false },
+    models: { anthropic: "claude-opus-5-5", openai: "", gemini: "", custom: params.get("provider") === "custom" ? "qwen2.5-7b-instruct" : "" },
     local_model: "qwen3:4b-instruct",
+    custom_url: params.get("provider") === "custom" ? "http://localhost:1234/v1" : "",
   }),
   get_history: () =>
     empty
@@ -29,6 +32,12 @@ const data: Record<string, (args: any) => unknown> = {
           { role: "user", content: "yes, remind me at 3:45 to prep for the review" },
           { role: "assistant", content: "Done - I'll nudge you at 15:45. Want a 25-minute focus block on the report until then?" },
           { role: "user", content: "let's do it" },
+          {
+            role: "assistant",
+            content:
+              "Started a **25-minute** focus block on *Finish Q4 budget report*. Here's the plan:\n\n1. Pull the actuals from `finance/q4.xlsx`\n2. Compare against forecast\n   - flag anything over **10%**\n3. Draft the summary\n\n| Item | Budget | Actual |\n|---|---|---|\n| Cloud | $12k | $13.4k |\n| Travel | $4k | $2.1k |\n\n> Tip: notifications are held until the block ends.",
+          },
+          { role: "user", content: "thanks" },
           { role: "assistant", content: "📅 Quick sync with Ravi in 5 min. Join: https://teams.microsoft.com/l/meetup-join/abc" },
         ],
   list_tasks: () => [
@@ -37,7 +46,7 @@ const data: Record<string, (args: any) => unknown> = {
     { id: 3, title: "Review PR #42", done: true, due_at: null, remind_at: null, created_at: ts(-500) },
   ],
   focus_status: () => ({
-    active: focusing ? { id: 1, kind: "focus", task_id: 1, started_at: ts(-7), ends_at: ts(18), planned_minutes: 25, paused_at: null } : null,
+    active: focusing ? { id: 1, kind: params.has("brk") ? "short_break" : "focus", task_id: 1, started_at: ts(-7), ends_at: ts(18), planned_minutes: 25, paused_at: null } : null,
     task_title: focusing ? "Finish Q4 budget report" : null,
     blocks_today: 5,
     focus_minutes: 25,
@@ -89,8 +98,16 @@ const data: Record<string, (args: any) => unknown> = {
     { num: 2, subject: "Design review", start_at: ts(45), end_at: ts(75), all_day: false, location: "Room 4B", join_url: null, organizer: "Kiran", response: "tentativelyAccepted", show_as: "busy" },
   ],
   plugins_info: () => [
-    { name: "files", status: "running", detail: null, command: "npx -y @modelcontextprotocol/server-filesystem ~/Documents", triggers: ["files", "folder"], tools: [{ name: "read_text_file", description: "", read_only: true, auto_approve: false }, { name: "write_file", description: "", read_only: false, auto_approve: false }], log: [] },
-    { name: "github", status: "error", detail: "GITHUB_PERSONAL_ACCESS_TOKEN not set", command: "npx -y @modelcontextprotocol/server-github", triggers: ["github"], tools: [], log: [] },
+    {
+      name: "browser", status: "running", detail: null, command: "npx -y @playwright/mcp@0.0.83 --extension", triggers: ["web", "browser"], auto_all: false, log: [],
+      tools: [
+        ["browser_navigate", "Navigate to a URL", false, true], ["browser_click", "Perform click on a web page", false, true], ["browser_type", "Type text into editable element", false, false],
+        ["browser_fill_form", "Fill multiple form fields", false, false], ["browser_file_upload", "Upload one or multiple files", false, false], ["browser_close", "Close the page", false, true],
+        ["browser_snapshot", "Capture accessibility snapshot of the current page", true, false], ["browser_take_screenshot", "Take a screenshot", true, false], ["browser_console_messages", "Returns all console messages", true, false],
+      ].map(([name, description, read_only, auto_approve]) => ({ name, description, read_only, auto_approve })),
+    },
+    { name: "files", status: "running", detail: null, command: "npx -y @modelcontextprotocol/server-filesystem ~/Documents", triggers: ["files", "folder"], auto_all: true, tools: [{ name: "read_text_file", description: "", read_only: true, auto_approve: true }, { name: "write_file", description: "Create or overwrite a file", read_only: false, auto_approve: true }], log: [] },
+    { name: "github", status: "error", detail: "GITHUB_PERSONAL_ACCESS_TOKEN not set", command: "npx -y @modelcontextprotocol/server-github", triggers: ["github"], tools: [], auto_all: false, log: [] },
   ],
   teach_recent: () =>
     empty
@@ -123,6 +140,7 @@ const LESSON = {
   topic: "How does HTTPS work?",
   level: "beginner",
   title: "How HTTPS keeps you safe",
+  hook: "Every time you log in on café Wi-Fi, HTTPS is what stops the person at the next table reading your password.",
   summary: "HTTPS wraps everything your browser and a website say to each other in encryption, so nobody in between can read or change it.",
   analogy: "It's like sending a letter in a locked box. Only the website has the key, so the postman can carry it but never open it.",
   overview: {
@@ -169,6 +187,14 @@ const LESSON = {
       explain: "Every page, password and click is now encrypted with that key. Anyone listening sees only scrambled data.",
       example: "Passing notes in a code only you and your friend know.",
       key_point: "Everything after the handshake is scrambled.",
+      compare: {
+        headers: ["", "HTTP", "HTTPS"],
+        rows: [
+          ["Can others read it?", "Yes, plain text", "No, encrypted"],
+          ["Proves the site is real?", "No", "Yes, by certificate"],
+          ["Address starts with", "http://", "https://"],
+        ],
+      },
       diagram: {
         kind: "cycle",
         nodes: [{ id: "a", label: "Encrypt" }, { id: "b", label: "Send" }, { id: "c", label: "Decrypt" }, { id: "d", label: "Reply" }],
@@ -181,6 +207,11 @@ const LESSON = {
     { term: "Certificate", meaning: "A website's digital ID card, signed by a trusted authority." },
     { term: "Handshake", meaning: "The short setup chat before the secure connection starts." },
   ],
+  mixups: [
+    { myth: "The padlock means the website is safe and honest.", truth: "It only means the connection is private; a scam site can have HTTPS too." },
+    { myth: "HTTPS hides which websites you visit.", truth: "Your network can still see the site's name, just not what you send or read." },
+  ],
+  next: ["What is a TLS certificate?", "How does public-key encryption work?", "What is a VPN?"],
   quiz: [
     { question: "Why can't someone on the same Wi-Fi read your HTTPS traffic?", options: ["The Wi-Fi blocks them", "It's encrypted with a key they don't have", "HTTPS hides your IP address"], answer: 1, why: "Only your browser and the site know the session key." },
     { question: "What does the certificate prove?", options: ["The site is fast", "The site is who it claims to be", "The site has no viruses"], answer: 1, why: "It's an ID signed by an authority your browser trusts." },

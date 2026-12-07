@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, CalendarStatus, DeviceCode, friendlyTime } from "./api";
+import { CalendarIcon, LockIcon } from "./ui/Icons";
 
 export default function Connections() {
   const [status, setStatus] = useState<CalendarStatus | null>(null);
@@ -66,8 +67,9 @@ export default function Connections() {
     <section className="conn">
       <div className="card">
         <div className="card-title">
-          <span>📅 Microsoft 365 · Outlook + Teams</span>
-          {connected && <span className="chip ok">{status.provider === "graph" ? "connected" : "read-only"}</span>}
+          <CalendarIcon size={18} />
+          <span>Microsoft 365</span>
+          {connected && <span className="card-state ok">{status.provider === "graph" ? "Connected" : "Read-only"}</span>}
         </div>
 
         {connected ? (
@@ -158,7 +160,7 @@ export default function Connections() {
         )}
         {message && <p className={message.ok ? "ok-text" : "error-text"}>{message.text}</p>}
         <p className="muted tiny privacy">
-          🔒 Stays on this computer: the sign-in token lives in your GNOME keyring, calendar data in Fanta's local database.
+          <LockIcon size={13} /> Stays on this computer: the sign-in token lives in your GNOME keyring, calendar data in Fanta's local database.
         </p>
       </div>
     </section>

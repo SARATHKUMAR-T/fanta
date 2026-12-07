@@ -1,55 +1,80 @@
-@import "@fontsource-variable/nunito";
+@import "@fontsource-variable/inter";
 
+/* Neutral surfaces, one restrained violet accent. No gradients or glows:
+   depth comes from hairline borders and a single soft shadow for floating layers. */
 :root {
-  /* The theme colour everything is built around: a deep violet. */
-  --brand: oklch(28.3% 0.141 291.089);
-  --bg: oklch(98.4% 0.009 293);
-  --bg-glow: oklch(92% 0.05 293);
+  --bg: oklch(98.6% 0.002 286);
   --surface: #ffffff;
-  --surface-2: oklch(95.6% 0.022 294);
-  --text: var(--brand);
-  --muted: oklch(54% 0.06 292);
-  --accent: oklch(54.1% 0.281 293.009);
-  --accent-2: oklch(70.2% 0.183 293.541);
-  --accent-ink: oklch(43.2% 0.232 292.759);
-  --accent-soft: oklch(94.3% 0.029 294.588);
-  /* Your own chat bubbles and other bold surfaces. */
-  --bold: linear-gradient(135deg, oklch(43.2% 0.232 292.759), var(--brand));
-  --glow: color-mix(in oklch, var(--accent) 32%, transparent);
-  --border: color-mix(in oklch, var(--brand) 11%, transparent);
-  --ok: oklch(60% 0.13 160);
-  --ok-soft: oklch(94% 0.04 160);
-  --danger: oklch(58% 0.2 27);
-  --danger-soft: oklch(94% 0.035 27);
-  --shadow-lg: 0 18px 48px color-mix(in oklch, var(--brand) 26%, transparent), 0 2px 8px color-mix(in oklch, var(--brand) 10%, transparent);
-  --shadow-sm: 0 2px 10px color-mix(in oklch, var(--brand) 8%, transparent);
-  --radius: 22px;
-  font-family: "Nunito Variable", "Nunito", system-ui, sans-serif;
-  font-size: 15px;
+  --surface-2: oklch(96.4% 0.004 286);
+  --surface-3: oklch(93.6% 0.006 286);
+  --text: oklch(21% 0.012 286);
+  --text-2: oklch(37% 0.012 286);
+  --muted: oklch(53% 0.014 286);
+  --faint: oklch(68% 0.01 286);
+  --border: oklch(21% 0.012 286 / 0.09);
+  --border-strong: oklch(21% 0.012 286 / 0.16);
+
+  --accent: oklch(52% 0.19 289);
+  --accent-hover: oklch(47% 0.19 289);
+  --accent-ink: oklch(45% 0.18 289);
+  --accent-soft: oklch(96% 0.022 289);
+  --accent-line: oklch(52% 0.19 289 / 0.35);
+  --on-accent: #ffffff;
+
+  --ok: oklch(55% 0.13 155);
+  --ok-soft: oklch(96% 0.035 155);
+  --warn: oklch(62% 0.14 70);
+  --danger: oklch(55% 0.19 27);
+  --danger-soft: oklch(96.5% 0.025 27);
+
+  /* kept for older rules: the "bold" surface is now just the accent */
+  --brand: var(--text);
+  --bold: var(--accent);
+
+  --shadow-sm: 0 1px 2px oklch(21% 0.012 286 / 0.06);
+  --shadow-lg: 0 12px 32px oklch(21% 0.012 286 / 0.12), 0 2px 6px oklch(21% 0.012 286 / 0.06);
+  --ring: 0 0 0 3px oklch(52% 0.19 289 / 0.18);
+
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+
+  font-family: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "cv11", "ss01";
+  font-size: 14px;
+  line-height: 1.5;
   color: var(--text);
   -webkit-font-smoothing: antialiased;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: oklch(19% 0.075 291);
-    --bg-glow: var(--brand);
-    --surface: oklch(24.5% 0.1 291);
-    --surface-2: oklch(28.3% 0.12 291.089);
-    --text: oklch(96.5% 0.014 294);
-    --muted: oklch(74% 0.06 293);
-    --accent: oklch(60.6% 0.25 292.717);
-    --accent-2: oklch(70.2% 0.183 293.541);
-    --accent-ink: oklch(81.1% 0.111 293.571);
-    --accent-soft: oklch(32% 0.13 291);
-    --bold: linear-gradient(135deg, oklch(54.1% 0.281 293.009), oklch(38% 0.189 293.745));
-    --border: oklch(100% 0 0 / 0.09);
-    --ok: oklch(74% 0.13 160);
-    --ok-soft: oklch(30% 0.06 160);
-    --danger: oklch(72% 0.16 27);
-    --danger-soft: oklch(30% 0.07 27);
-    --shadow-lg: 0 18px 48px oklch(8% 0.05 291 / 0.6);
-    --shadow-sm: 0 2px 10px oklch(8% 0.05 291 / 0.35);
+    --bg: oklch(17.5% 0.006 286);
+    --surface: oklch(21% 0.007 286);
+    --surface-2: oklch(24.5% 0.008 286);
+    --surface-3: oklch(28.5% 0.009 286);
+    --text: oklch(95.5% 0.004 286);
+    --text-2: oklch(84% 0.006 286);
+    --muted: oklch(69% 0.01 286);
+    --faint: oklch(55% 0.01 286);
+    --border: oklch(100% 0 0 / 0.08);
+    --border-strong: oklch(100% 0 0 / 0.15);
+
+    --accent: oklch(66% 0.16 289);
+    --accent-hover: oklch(71% 0.15 289);
+    --accent-ink: oklch(80% 0.1 289);
+    --accent-soft: oklch(29% 0.05 289);
+    --accent-line: oklch(66% 0.16 289 / 0.45);
+    --on-accent: oklch(17% 0.02 289);
+
+    --ok: oklch(74% 0.13 155);
+    --ok-soft: oklch(28% 0.05 155);
+    --danger: oklch(72% 0.15 27);
+    --danger-soft: oklch(29% 0.06 27);
+
+    --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.3);
+    --shadow-lg: 0 14px 40px oklch(0% 0 0 / 0.5), 0 0 0 1px oklch(100% 0 0 / 0.06);
+    --ring: 0 0 0 3px oklch(66% 0.16 289 / 0.28);
   }
 }
 
@@ -57,4 +82,5 @@
 html, body, #root { margin: 0; height: 100%; background: transparent; overflow: hidden; }
 button { font: inherit; color: inherit; }
 input, textarea, select { font: inherit; color: inherit; }
-::selection { background: var(--accent-soft); }
+::selection { background: color-mix(in oklch, var(--accent) 22%, transparent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

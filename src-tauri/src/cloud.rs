@@ -38,6 +38,15 @@ async fn for_each_sse(
     Ok(())
 }
 
+/// Self-hosted endpoints often need no key, so only send one when there is one.
+fn bearer(req: reqwest::RequestBuilder, key: &str) -> reqwest::RequestBuilder {
+    if key.trim().is_empty() {
+        req
+    } else {
+        req.bearer_auth(key)
+    }
+}
+
 async fn error_text(resp: reqwest::Response) -> String {
     let status = resp.status();
     let body: Value = resp.json().await.unwrap_or(Value::Null);
@@ -357,7 +366,7 @@ pub async fn openai_chat(
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
-    let resp = http.post(format!("{base}/chat/completions")).bearer_auth(key).json(&body).send().await?;
+    let resp = bearer(http.post(format!("{base}/chat/completions")), key).json(&body).send().await?;
     if !resp.status().is_success() {
         anyhow::bail!("{}", error_text(resp).await);
     }
@@ -426,7 +435,7 @@ pub async fn openai_chat(
 }
 
 pub async fn openai_models(http: &reqwest::Client, base: &str, key: &str) -> anyhow::Result<Vec<String>> {
-    let resp = http.get(format!("{base}/models")).bearer_auth(key).send().await?;
+    let resp = bearer(http.get(format!("{base}/models")), key).send().await?;
     if !resp.status().is_success() {
         anyhow::bail!("{}", error_text(resp).await);
     }

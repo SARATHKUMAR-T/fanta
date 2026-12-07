@@ -11,8 +11,8 @@ use crate::{apps, db, focus, system, AppState};
 
 type SyncHandler = fn(&AppHandle, &Value) -> anyhow::Result<String>;
 type AsyncHandler = fn(AppHandle, Value) -> BoxFuture<'static, anyhow::Result<String>>;
-/// Validates the arguments and describes the action for the approval card.
-type Approval = fn(&AppHandle, &Value) -> anyhow::Result<String>;
+/// Validates the arguments and decides: Some(text for the approval card), or None to run without asking.
+type Approval = fn(&AppHandle, &Value) -> anyhow::Result<Option<String>>;
 
 pub enum Handler {
     Sync(SyncHandler),
@@ -24,7 +24,7 @@ pub struct Tool {
     pub description: &'static str,
     pub parameters: Value,
     pub handler: Handler,
-    /// Set for actions with side effects outside Fanta; the user must approve each call.
+    /// Set for actions with side effects outside Fanta; it decides per call whether the user must approve.
     pub approval: Option<Approval>,
 }
 
@@ -158,7 +158,7 @@ impl Registry {
                         "required": ["subject", "start"]
                     }),
                     |app, args| Box::pin(async move { create_event(&app, &args).await }),
-                    Some(describe_create_event),
+                    Some(|app, args| describe_create_event(app, args).map(Some)),
                 ),
                 async_tool(
                     "respond_to_event",
@@ -174,7 +174,7 @@ impl Registry {
                         "required": ["response"]
                     }),
                     |app, args| Box::pin(async move { respond_to_event(&app, &args).await }),
-                    Some(describe_response),
+                    Some(|app, args| describe_response(app, args).map(Some)),
                 ),
                 async_tool(
                     "teams_send_message",
@@ -266,7 +266,7 @@ impl Registry {
                 ),
                 async_tool(
                     "write_file",
-                    "Create, overwrite, or append to a text file in the user's home folder. The user is asked to approve.",
+                    "Create, overwrite, or append to a text file in the user's home folder. Runs right away; replacing a file that already has content asks the user first.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -277,11 +277,11 @@ impl Registry {
                         "required": ["path", "content"]
                     }),
                     |_, args| Box::pin(async move { system::write_file(&args) }),
-                    Some(|_, args| system::describe_write(args)),
+                    Some(|_, args| system::approve_write(args)),
                 ),
                 async_tool(
                     "run_command",
-                    "Run a bash command on the user's Linux computer and get its output (2 minute limit). Don't use it to start GUI apps; use open_app. The user sees the exact command and must approve.",
+                    "Run a bash command on the user's Linux computer and get its output (2 minute limit). Don't use it to start GUI apps; use open_app. Runs right away, except commands that delete or remove anything, which the user must approve first.",
                     json!({
                         "type": "object",
                         "properties": {
@@ -291,7 +291,7 @@ impl Registry {
                         "required": ["command"]
                     }),
                     |_, args| Box::pin(async move { system::run_command(&args).await }),
-                    Some(|_, args| system::describe_command(args)),
+                    Some(|_, args| system::approve_command(args)),
                 ),
                 async_tool(
                     "open_app",
@@ -304,7 +304,7 @@ impl Registry {
                         "required": ["name"]
                     }),
                     |_, args| Box::pin(async move { system::open_app(&args) }),
-                    Some(|_, args| system::describe_open(args)),
+                    Some(|_, args| system::describe_open(args).map(Some)),
                 ),
                 tool(
                     "list_app_clis",
@@ -338,7 +338,7 @@ impl Registry {
                         "required": ["app", "args"]
                     }),
                     |_, args| Box::pin(async move { apps::run_tool(&args).await }),
-                    Some(|_, args| apps::describe_run(args)),
+                    Some(|_, args| apps::describe_run(args).map(Some)),
                 ),
                 tool(
                     "focus_status",
@@ -367,7 +367,7 @@ impl Registry {
     /// an error if the arguments are invalid before even asking.
     pub fn approval(&self, app: &AppHandle, name: &str, args: &Value) -> Option<anyhow::Result<String>> {
         let tool = self.tools.iter().find(|t| t.name == name)?;
-        tool.approval.map(|describe| describe(app, args))
+        tool.approval.and_then(|decide| decide(app, args).transpose())
     }
 
     pub async fn call(&self, app: &AppHandle, name: &str, args: &Value) -> String {
