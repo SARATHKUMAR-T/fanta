@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { emit } from "@tauri-apps/api/event";
 import { api, CalEvent, FocusFinished, Incoming, Persona, toTs } from "../api";
@@ -7,27 +7,25 @@ import CalendarView from "../CalendarView";
 import Character from "../companion/Character";
 import "../companion/character.css";
 import { useMood } from "../companion/useMood";
-import Connections from "../Connections";
 import Inbox from "../Inbox";
 import Tasks from "../Tasks";
-import { ArrowLeftIcon, ReplyIcon, CalendarIcon, ChatIcon, CloseIcon, GearIcon, InboxIcon, MaximizeIcon, MinimizeIcon, RestoreIcon, TasksIcon, TeachIcon, TomatoIcon, UserIcon } from "../ui/Icons";
+import { ReplyIcon, CalendarIcon, ChatIcon, CloseIcon, GearIcon, GhostIcon, InboxIcon, MaximizeIcon, MinimizeIcon, RestoreIcon, TasksIcon, TeachIcon, TomatoIcon } from "../ui/Icons";
 import { Burst, Petals, Sparkle, Twinkles } from "../ui/kawaii";
 import Chat from "./Chat";
 import { FocusPill, mmss, OPEN_FOCUS_EVENT, useFocusNote, useFocusStatus } from "./focus";
-import FocusView from "./FocusView";
-import Brain from "./Brain";
-import Plugins from "./Plugins";
-import SoundSettings from "./SoundSettings";
-import Teach from "./Teach";
-import VoiceSettings from "./VoiceSettings";
+// The heavier views load the first time they are opened.
+const FocusView = lazy(() => import("./FocusView"));
+const Teach = lazy(() => import("./Teach"));
+const Settings = lazy(() => import("./settings/Settings"));
 import "./panel.css";
 
 type View = "chat" | "focus" | "tasks" | "inbox" | "calendar" | "teach" | "settings";
 
-function useStatusLine(name: string, openTasks: number) {
+function useStatusLine(name: string, openTasks: number, shown: boolean) {
   const { status, remaining } = useFocusStatus();
   const [next, setNext] = useState<CalEvent | null>(null);
   useEffect(() => {
+    if (!shown) return;
     const refresh = async () => {
       const now = new Date();
       const later = new Date(now.getTime() + 2 * 3600_000);
@@ -41,7 +39,7 @@ function useStatusLine(name: string, openTasks: number) {
       un.then((f) => f());
       clearInterval(t);
     };
-  }, []);
+  }, [shown]);
   const s = status?.active;
   if (s?.paused_at) return `Paused · ${mmss(remaining)} left`;
   if (s?.kind === "focus") return `Focusing · ${mmss(remaining)} left`;
@@ -49,18 +47,6 @@ function useStatusLine(name: string, openTasks: number) {
   if (next) return `Next: ${next.subject} at ${next.start_at.slice(11, 16)}`;
   if (openTasks > 0) return `${openTasks} task${openTasks > 1 ? "s" : ""} open`;
   return `${name} is here for you`;
-}
-
-function SettingsSection({ title, about, children }: { title: string; about: string; children: React.ReactNode }) {
-  return (
-    <section className="settings-section">
-      <header className="settings-section-head">
-        <h3>{title}</h3>
-        <p>{about}</p>
-      </header>
-      <div className="settings-section-body">{children}</div>
-    </section>
-  );
 }
 
 export default function Panel() {
@@ -74,10 +60,34 @@ export default function Panel() {
   const [shown, setShown] = useState(true);
   // Enlarged: the panel fills the screen, with the tabs down the side.
   const [expanded, setExpanded] = useState(false);
+  // Stealth: the panel hangs under the corner icon, with a little notch pointing up at it.
+  const [hanging, setHanging] = useState(false);
+  useEffect(() => {
+    api.prefsGet().then((p) => setHanging(p.stealth));
+    const un = listen<boolean>("companion://mode", (e) => setHanging(e.payload));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
   const mood = useMood();
   const name = persona?.name ?? "Fanta";
-  const statusLine = useStatusLine(name, openTasks);
+  const statusLine = useStatusLine(name, openTasks, shown);
   const onCount = useCallback((n: number) => setOpenTasks(n), []);
+  // A tab mounts the first time it's opened and stays mounted after (so a lesson
+  // or a half-typed task survives switching away); unopened tabs cost nothing.
+  const [visited, setVisited] = useState<Set<View>>(() => new Set([view]));
+  useEffect(() => {
+    setVisited((v) => (v.has(view) ? v : new Set(v).add(view)));
+  }, [view]);
+  // The tab badge, without needing the Tasks view mounted.
+  useEffect(() => {
+    const refresh = () => api.listTasks(false).then((t) => setOpenTasks(t.length));
+    refresh();
+    const un = listen("tasks://changed", refresh);
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
   // A new message while the panel is open shows here, since Fanta's own bubble is hidden then.
   const [incoming, setIncoming] = useState<Incoming | null>(() =>
     import.meta.env.DEV && location.search.includes("msgDemo")
@@ -220,7 +230,7 @@ export default function Panel() {
   };
 
   return (
-    <div className={`panel ${expanded ? "expanded" : ""} ${tucking ? "tucking" : ""}`}>
+    <div className={`panel ${expanded ? "expanded" : ""} ${tucking ? "tucking" : ""} ${hanging && !expanded ? "hanging" : ""} ${shown ? "" : "life-paused"}`}>
       <header
         className="panel-head"
         onPointerDown={onHeadDown}
@@ -230,7 +240,7 @@ export default function Panel() {
       >
         <div className="head-avatar-wrap">
           <div className="head-avatar">
-            <Character mood={mood} size={34} face />
+            <Character mood={mood} size={34} face still />
           </div>
           <Sparkle size={10} tone="gold" className="head-kira kw-twinkle-inline" />
         </div>
@@ -239,6 +249,15 @@ export default function Panel() {
           <div className="head-status">{statusLine}</div>
         </div>
         <FocusPill />
+        <button
+          className={`icon-btn ${hanging ? "active" : ""}`}
+          title={hanging ? "Leave stealth mode" : "Stealth mode: tuck Fanta into the corner"}
+          aria-label="Stealth mode"
+          aria-pressed={hanging}
+          onClick={() => api.stealthSet(!hanging)}
+        >
+          <GhostIcon size={18} />
+        </button>
         {!expanded && (
           <button
             className={`icon-btn ${view === "settings" ? "active" : ""}`}
@@ -385,55 +404,38 @@ export default function Panel() {
         <div className={view === "chat" ? "view chat-host" : "view chat-host hidden"}>
           <Chat name={name} />
         </div>
-        <div className={view === "focus" ? "view scroll wide" : "view hidden"}>
-          <FocusView visible={shown && view === "focus"} />
-        </div>
-        <div className={view === "tasks" ? "view scroll" : "view hidden"}>
-          <Tasks onCount={onCount} />
-        </div>
-        <div className={view === "inbox" ? "view scroll" : "view hidden"}>
-          <Inbox visible={shown && view === "inbox"} />
-        </div>
-        <div className={view === "calendar" ? "view scroll" : "view hidden"}>
-          <CalendarView onConnect={() => setView("settings")} />
-        </div>
-        <div className={view === "teach" ? "view teach-view" : "view teach-view hidden"}>
-          <Teach mood={mood} />
-        </div>
+        <Suspense fallback={null}>
+          {visited.has("focus") && (
+            <div className={view === "focus" ? "view scroll wide" : "view hidden"}>
+              <FocusView visible={shown && view === "focus"} />
+            </div>
+          )}
+          {visited.has("tasks") && (
+            <div className={view === "tasks" ? "view scroll" : "view hidden"}>
+              <Tasks onCount={onCount} />
+            </div>
+          )}
+          {visited.has("inbox") && (
+            <div className={view === "inbox" ? "view scroll" : "view hidden"}>
+              <Inbox visible={shown && view === "inbox"} />
+            </div>
+          )}
+          {visited.has("calendar") && (
+            <div className={view === "calendar" ? "view scroll" : "view hidden"}>
+              <CalendarView onConnect={() => setView("settings")} />
+            </div>
+          )}
+          {visited.has("teach") && (
+            <div className={view === "teach" ? "view teach-view" : "view teach-view hidden"}>
+              <Teach mood={mood} />
+            </div>
+          )}
+        </Suspense>
         {view === "settings" && (
-          <div className="view scroll wide settings">
-            <div className="settings-head">
-              <button className="icon-btn" title="Back" aria-label="Back" onClick={() => setView("chat")}>
-                <ArrowLeftIcon size={18} />
-              </button>
-              <h2>Settings</h2>
-            </div>
-            <div className="settings-page">
-              <SettingsSection title="Assistant" about={`How ${name} thinks, talks and sounds.`}>
-                <Brain />
-                <VoiceSettings />
-                <SoundSettings />
-                <section className="card">
-                  <div className="card-title">
-                    <UserIcon size={18} /> Personality
-                  </div>
-                  <p className="muted small card-lead">
-                    Name, tone, workday, pomodoro length, notification rules and the model live in <code>persona.yaml</code>. Edit it and restart {name}.
-                  </p>
-                  <div className="form-actions">
-                    <button className="btn ghost small" onClick={() => api.openConfigDir()}>
-                      Open config folder
-                    </button>
-                  </div>
-                </section>
-              </SettingsSection>
-              <SettingsSection title="Accounts" about="Calendar and Teams, for meeting heads-ups and replies.">
-                <Connections />
-              </SettingsSection>
-              <SettingsSection title="Plugins & permissions" about={`What ${name} can do on your computer, and what needs your OK first.`}>
-                <Plugins />
-              </SettingsSection>
-            </div>
+          <div className="view settings-host">
+            <Suspense fallback={null}>
+              <Settings wide={expanded} onClose={() => setView("chat")} />
+            </Suspense>
           </div>
         )}
       </main>

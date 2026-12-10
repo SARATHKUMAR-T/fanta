@@ -6,6 +6,10 @@ use serde_json::Value;
 
 /// Room for history, tool definitions, and plugin output (~1.2 GB KV cache for a 4B model).
 const CONTEXT_TOKENS: u32 = 8192;
+/// Enough for one notification and the triage prompt.
+const LIGHT_CONTEXT_TOKENS: u32 = 2048;
+/// How long Ollama keeps the model loaded after a light job.
+const LIGHT_KEEP_ALIVE: &str = "2m";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCall {
@@ -143,14 +147,34 @@ impl Ollama {
     }
 
     /// One non-streaming call constrained to a JSON schema (Ollama structured outputs).
+    /// Like `complete_json`, for short jobs (sorting a notification): a small
+    /// context and a short keep-alive, so the model leaves memory soon after.
+    pub async fn complete_json_light(&self, model: &str, messages: &[Message], schema: &Value) -> anyhow::Result<Value> {
+        self.json_request(model, messages, schema, LIGHT_CONTEXT_TOKENS, Some(LIGHT_KEEP_ALIVE)).await
+    }
+
     pub async fn complete_json(&self, model: &str, messages: &[Message], schema: &Value) -> anyhow::Result<Value> {
-        let body = serde_json::json!({
+        self.json_request(model, messages, schema, CONTEXT_TOKENS, None).await
+    }
+
+    async fn json_request(
+        &self,
+        model: &str,
+        messages: &[Message],
+        schema: &Value,
+        num_ctx: u32,
+        keep_alive: Option<&str>,
+    ) -> anyhow::Result<Value> {
+        let mut body = serde_json::json!({
             "model": model,
             "messages": messages,
             "format": schema,
             "stream": false,
-            "options": { "temperature": 0, "num_ctx": CONTEXT_TOKENS },
+            "options": { "temperature": 0, "num_ctx": num_ctx },
         });
+        if let Some(k) = keep_alive {
+            body["keep_alive"] = serde_json::json!(k);
+        }
         let resp =
             self.http.post(format!("{}/api/chat", self.base_url)).json(&body).send().await?.error_for_status()?;
         let chunk: Chunk = resp.json().await?;

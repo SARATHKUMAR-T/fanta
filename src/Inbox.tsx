@@ -5,6 +5,7 @@ import Character from "./companion/Character";
 import { ReplyIcon } from "./ui/Icons";
 import { Twinkles } from "./ui/kawaii";
 import { Option, Select } from "./ui/Select";
+import { FANTA } from "./ui/fanta";
 
 type Filter = "all" | Category;
 
@@ -23,6 +24,7 @@ const FILTERS: { id: Filter; label: string }[] = [
 ];
 
 export default function Inbox({ visible }: { visible: boolean }) {
+  const [emptyLine] = useState(() => FANTA.emptyInbox());
   const [items, setItems] = useState<InboxItem[]>([]);
   const [filter, setFilter] = useState<Filter>("all");
 
@@ -64,7 +66,12 @@ export default function Inbox({ visible }: { visible: boolean }) {
             </>
           )}
           {filter === "all"
-            ? "Nothing yet. Notifications from Teams, Slack, mail and other apps show up here, sorted by what needs you."
+            ? (
+              <>
+                <b className="empty-title">{emptyLine}</b>
+                {FANTA.emptyInboxHint}
+              </>
+            )
             : "Nothing here."}
         </div>
       )}

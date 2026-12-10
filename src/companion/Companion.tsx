@@ -3,6 +3,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { api, ApprovalRequest, CompanionLayout, FocusFinished, FocusStatus, InboxItem, Incoming, parseTs, Persona, ReplyTarget } from "../api";
 import { celebration, Celebration } from "../ui/celebrate";
 import { Burst, Twinkles } from "../ui/kawaii";
+import { FANTA, welcomeBack } from "../ui/fanta";
 import Character from "./Character";
 import { NewMessage, UI_EVENTS, useMood } from "./useMood";
 import "./character.css";
@@ -24,6 +25,8 @@ type Bubble = {
   reply?: ReplyTarget;
   /** An approval waiting for an answer. */
   approvalId?: number;
+  /** What "Always allow" would cover, for an approval. */
+  always?: string | null;
   /** A timer just ran out: cheer, with what to do next. */
   celebrate?: Celebration;
 };
@@ -33,8 +36,8 @@ const MESSAGE_BUBBLE_MS = 16_000;
 const WATCH_BUBBLE_MS = 24_000;
 const QUIET_BUBBLE_MS = 9_000;
 const CONTEXT_LINES = 3;
-// Her figure (132px wide, 1.1 tall) plus the gap under her feet and above her head.
-const BUDDY_HEIGHT = 6 + 146 + 2;
+// Her figure (100px wide, 1.1 tall) plus the gap under her feet and above her head.
+const BUDDY_HEIGHT = 6 + 110 + 2;
 // Pixels the pointer may wobble during a click before it counts as a drag.
 const DRAG_THRESHOLD = 8;
 const CHAT_APPS = ["Teams", "Slack", "WhatsApp", "Discord"];
@@ -107,6 +110,8 @@ export default function Companion() {
   // Where she stands inside her window. Her window grows for a bubble, and near a
   // screen edge it can't be centred on her; this keeps her drawn exactly where she was.
   const [layout, setLayout] = useState<CompanionLayout | null>(null);
+  // Stealth mode: just an icon in the screen's top-right corner.
+  const [stealth, setStealth] = useState(false);
 
   async function say(b: Bubble | null, ms = BUBBLE_MS) {
     clearTimeout(bubbleTimer.current);
@@ -215,9 +220,30 @@ export default function Companion() {
       );
     }
 
+    // The first layout can be sent before this page has loaded, so ask too.
+    const applyPrefs = () =>
+      api.prefsGet().then((p) => {
+        setStealth(p.stealth);
+        // Bubble mode changes in Settings take effect right away.
+        if (persona.current) persona.current.notifications.bubbles = p.bubbles;
+      });
+    applyPrefs();
+    // The startup layout is sent before this page loads; ask for it (no bubble = no resize).
+    api.companionBubble(false).then((l) => {
+      setLayout(l);
+      setStealth(l.stealth);
+    });
     const subs = [
       // Also sent after a drag, when her window is re-fitted around her new spot.
-      listen<CompanionLayout>("companion://layout", (e) => setLayout(e.payload)),
+      listen<CompanionLayout>("companion://layout", (e) => {
+        setLayout(e.payload);
+        setStealth(e.payload.stealth);
+      }),
+      listen("prefs://changed", applyPrefs),
+      listen<boolean>("companion://mode", (e) => {
+        setStealth(e.payload);
+        say({ kind: "info", text: e.payload ? FANTA.stealthOn : FANTA.stealthOff }, 3500);
+      }),
       listen("focus://changed", refreshFocus),
       listen("inbox://changed", refreshInbox),
       listen<Incoming>("inbox://new", (e) => showIncoming(e.payload)),
@@ -232,9 +258,17 @@ export default function Companion() {
         const c = celebration(e.payload);
         say({ kind: "celebrate", title: c.title, text: c.text, celebrate: c }, 18_000);
       }),
+      // Back after a while away: a hello, unless they're focusing or busy with her.
+      listen<number>("presence://back", (e) => {
+        if (focusRef.current?.active?.kind === "focus" || panelOpenRef.current || pendingApprovals.current.size > 0) return;
+        say({ kind: "info", title: welcomeBack(e.payload), text: FANTA.backLine() }, 9000);
+      }),
       listen<ApprovalRequest>("approval://request", (e) => {
         pendingApprovals.current.add(e.payload.id);
-        say({ kind: "alert", title: "Can I go ahead?", text: clip(e.payload.text, 180), approvalId: e.payload.id }, 0);
+        say(
+          { kind: "alert", title: FANTA.approvalTitle(), text: clip(e.payload.text, 180), approvalId: e.payload.id, always: e.payload.always },
+          0,
+        );
       }),
       listen<{ id: number }>("approval://resolved", (e) => {
         pendingApprovals.current.delete(e.payload.id);
@@ -258,13 +292,20 @@ export default function Companion() {
         if (e.payload) say(null);
       }),
     ];
-    const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => {
       subs.forEach((p) => p.then((f) => f()));
-      clearInterval(tick);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // The countdown chip ticks once a second, but only while a session runs.
+  const sessionActive = !!focus?.active && !focus.active.paused_at;
+  useEffect(() => {
+    if (!sessionActive) return;
+    setNow(Date.now());
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [sessionActive]);
 
   const focusing = focus?.active?.kind === "focus";
   const onBreak = !!focus?.active && !focusing;
@@ -328,10 +369,10 @@ export default function Companion() {
   }
 
   /** Answers an approval and closes its bubble at once; the next one, if any, replaces it. */
-  function answer(id: number, approved: boolean) {
+  function answer(id: number, approved: boolean, remember = false) {
     pendingApprovals.current.delete(id);
     if (bubbleRef.current?.approvalId === id) say(null);
-    api.answerApproval(id, approved);
+    api.answerApproval(id, approved, remember);
   }
 
   // Right-click = talk (or stop her talking).
@@ -346,19 +387,33 @@ export default function Companion() {
       });
   }
 
+  // Session progress for the ring around the stealth icon.
+  const sessionProgress = focus?.active
+    ? Math.min(1, Math.max(0, 1 - remaining / (Math.max(1, focus.active.planned_minutes) * 60_000)))
+    : 0;
+
   // Her feet: from the backend once it has placed her window, else the bottom centre.
   const stageStyle: React.CSSProperties = layout ? { left: layout.x, top: layout.y } : { left: "50%", top: "100%" };
   const below = !!layout?.below;
-  const speechStyle: React.CSSProperties & Record<`--${string}`, string> = {
-    // Above her: its bottom clears her head (her figure is ~145px tall, plus the gap under her feet).
-    ...(below ? { top: (layout?.y ?? 0) + 8 } : { bottom: `calc(100% - ${layout ? `${layout.y}px` : "100%"} + ${BUDDY_HEIGHT}px)` }),
-    "--tail-dx": `${layout?.dx ?? 0}px`,
-  };
+  const speechStyle: React.CSSProperties & Record<`--${string}`, string> = stealth
+    ? { "--tail-dx": "0px" }
+    : {
+        // Above her: its bottom clears her head (her figure is ~145px tall, plus the gap under her feet).
+        ...(below ? { top: (layout?.y ?? 0) + 8 } : { bottom: `calc(100% - ${layout ? `${layout.y}px` : "100%"} + ${BUDDY_HEIGHT}px)` }),
+        "--tail-dx": `${layout?.dx ?? 0}px`,
+      };
 
   return (
-    <div className="companion" onPointerMove={lookAt} onPointerLeave={() => setLook({ x: 0, y: 0 })}>
+    <div
+      className={`companion ${stealth ? "stealth" : ""}`}
+      // Stealth places things from the window's real width: right after a resize the
+      // page can still be laid out at the old size, and "right: 0" would be off screen.
+      style={stealth && layout ? ({ "--win-w": `${layout.x}px` } as React.CSSProperties) : undefined}
+      onPointerMove={stealth ? undefined : lookAt}
+      onPointerLeave={() => setLook({ x: 0, y: 0 })}
+    >
       {bubble && (
-        <div className={`speech ${bubble.kind} ${below ? "below" : ""}`} style={speechStyle} onClick={() => api.togglePanel()}>
+        <div className={`speech ${bubble.kind} ${below || stealth ? "below" : ""} ${stealth ? "peek" : ""}`} style={speechStyle} onClick={() => api.togglePanel()}>
           <button
             className="speech-close"
             aria-label="Dismiss"
@@ -435,8 +490,13 @@ export default function Companion() {
               {bubble.approvalId && (
                 <>
                   <button className="speech-btn primary" onClick={() => answer(bubble.approvalId!, true)}>
-                    Approve
+                    Allow
                   </button>
+                  {bubble.always && (
+                    <button className="speech-btn" title={`Don't ask again for ${bubble.always}`} onClick={() => answer(bubble.approvalId!, true, true)}>
+                      Always
+                    </button>
+                  )}
                   <button className="speech-btn" onClick={() => answer(bubble.approvalId!, false)}>
                     Not now
                   </button>
@@ -447,6 +507,27 @@ export default function Companion() {
         </div>
       )}
 
+      {stealth ? (
+        <button
+          className={`stealth-icon ${panelOpen ? "open" : ""} ${focusing ? "focusing" : onBreak ? "break" : ""} ${cheer ? "cheer" : ""}`}
+          onClick={() => api.togglePanel()}
+          onContextMenu={onContextMenu}
+          title={`${persona.current?.name ?? "Fanta"}: click to open · right-click to talk`}
+          aria-label="Open Fanta"
+        >
+          {(focusing || onBreak) && (
+            <svg className="stealth-ring" viewBox="0 0 56 56" aria-hidden>
+              <circle cx="28" cy="28" r="25.5" className="track" />
+              <circle cx="28" cy="28" r="25.5" className="arc" strokeDasharray={160.2} strokeDashoffset={160.2 * (1 - sessionProgress)} transform="rotate(-90 28 28)" />
+            </svg>
+          )}
+          <span className="stealth-face">
+            <Character mood={mood} size={44} face still />
+          </span>
+          {unseen > 0 && <span className="stealth-badge">{unseen > 9 ? "9+" : unseen}</span>}
+          {voice !== "idle" && <span className={`stealth-mic ${voice}`} />}
+        </button>
+      ) : (
       <div className="stage" style={stageStyle}>
       <div
         ref={buddyRef}
@@ -460,7 +541,7 @@ export default function Companion() {
         title="Click to chat · right-click to talk · drag to move"
       >
         <div className="halo" />
-        <Character mood={mood} size={132} look={look} />
+        <Character mood={mood} size={100} look={look} />
         {unseen > 0 && <span className="badge">{unseen > 9 ? "9+" : unseen}</span>}
         {(focusing || onBreak) && (
           <span className={`timer ${onBreak ? "break" : ""}`}>
@@ -471,6 +552,7 @@ export default function Companion() {
         {hint && !bubble && <span className="hint">Click me!</span>}
       </div>
       </div>
+      )}
     </div>
   );
 }

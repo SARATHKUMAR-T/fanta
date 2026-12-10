@@ -7,8 +7,9 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::llm::Image;
@@ -25,6 +26,8 @@ const ALWAYS_LOAD_LIMIT: usize = 8;
 const MAX_RESULT_CHARS: usize = 4000;
 const MAX_CLOUD_RESULT_CHARS: usize = 24000;
 const SEP: &str = "__";
+/// A plugin that hasn't been used for this long is stopped; it wakes on its next call.
+const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
 
 pub fn result_limit(cloud: bool) -> usize {
     if cloud {
@@ -145,7 +148,7 @@ pub struct ToolInfo {
 #[derive(Clone, Serialize)]
 pub struct PluginInfo {
     pub name: String,
-    /// "disabled", "starting", "running", "error"
+    /// "disabled", "sleeping", "starting", "running", "error"
     pub status: String,
     pub detail: Option<String>,
     pub command: String,
@@ -168,15 +171,32 @@ struct Plugin {
     name: String,
     config: ServerConfig,
     auto: Mutex<AutoApprove>,
+    /// "disabled", "sleeping" (not running; its tools are known from the cache
+    /// and it starts on first use), "starting", "running" or "error".
     status: Mutex<(String, Option<String>)>,
     tools: Mutex<Vec<McpTool>>,
     conn: Mutex<Option<Arc<Connection>>>,
+    last_used: Mutex<Instant>,
+    /// Calls in flight; a busy plugin is never put to sleep.
+    busy: AtomicUsize,
+    /// One start at a time, however many calls arrive at once.
+    starting: tokio::sync::Mutex<()>,
 }
 
 impl Plugin {
     fn auto_approves(&self, tool: &str) -> bool {
         let a = self.auto.lock().unwrap();
         a.all || a.tools.iter().any(|t| t == tool)
+    }
+
+    /// Puts a running plugin to sleep: stops its process, keeps its tools.
+    fn sleep(&self) {
+        // Take the connection first so the exit isn't reported as a crash.
+        let conn = self.conn.lock().unwrap().take();
+        if let Some(c) = conn {
+            c.stop();
+        }
+        self.set_status("sleeping", None);
     }
 
     fn set_status(&self, status: &str, detail: Option<String>) {
@@ -249,13 +269,18 @@ pub async fn reload(app: &AppHandle) -> anyhow::Result<()> {
     }
     let cfg = read_config()?;
     for (name, v) in servers(&cfg) {
+        let config = parse_server(&v);
+        let cached = cached_tools(&name, &config);
         let plugin = Arc::new(Plugin {
-            config: parse_server(&v),
             auto: Mutex::new(AutoApprove::default()),
             name: name.clone(),
-            status: Mutex::new(("starting".into(), None)),
-            tools: Mutex::new(vec![]),
+            status: Mutex::new((if cached.is_some() { "sleeping" } else { "starting" }.into(), None)),
+            tools: Mutex::new(cached.clone().unwrap_or_default()),
             conn: Mutex::new(None),
+            last_used: Mutex::new(Instant::now()),
+            busy: AtomicUsize::new(0),
+            starting: tokio::sync::Mutex::new(()),
+            config,
         });
         *plugin.auto.lock().unwrap() =
             AutoApprove { all: plugin.config.auto_approve_all, tools: plugin.config.auto_approve.clone() };
@@ -264,13 +289,17 @@ pub async fn reload(app: &AppHandle) -> anyhow::Result<()> {
             plugin.set_status("disabled", None);
             continue;
         }
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(e) = start(&app, &plugin).await {
-                plugin.set_status("error", Some(e.to_string()));
-            }
-            changed(&app);
-        });
+        // Known tools: stay asleep until the model calls one. New plugin: start it
+        // once to learn its tools; the idle check puts it to sleep afterwards.
+        if cached.is_none() {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = start(&app, &plugin).await {
+                    plugin.set_status("error", Some(e.to_string()));
+                }
+                changed(&app);
+            });
+        }
     }
     changed(app);
     Ok(())
@@ -313,9 +342,79 @@ async fn start(app: &AppHandle, plugin: &Arc<Plugin>) -> anyhow::Result<()> {
     .await?;
     *plugin.conn.lock().unwrap() = Some(conn.clone());
     let tools = conn.list_tools().await?;
+    save_tool_cache(&plugin.name, &plugin.config, &tools);
     *plugin.tools.lock().unwrap() = tools;
+    *plugin.last_used.lock().unwrap() = Instant::now();
     plugin.set_status("running", None);
     Ok(())
+}
+
+/// Starts a sleeping plugin (or one that crashed) before a call.
+async fn wake(app: &AppHandle, plugin: &Arc<Plugin>) -> anyhow::Result<()> {
+    let _one_at_a_time = plugin.starting.lock().await;
+    if plugin.conn.lock().unwrap().is_some() {
+        return Ok(());
+    }
+    plugin.set_status("starting", None);
+    changed(app);
+    let result = start(app, plugin).await;
+    if let Err(e) = &result {
+        plugin.set_status("error", Some(e.to_string()));
+    }
+    changed(app);
+    result
+}
+
+/// Every minute, stops plugins nobody has used for a while.
+pub fn spawn_idle_check(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let plugins: Vec<Arc<Plugin>> = app.state::<AppState>().plugins.plugins.lock().unwrap().values().cloned().collect();
+            let mut any = false;
+            for p in plugins {
+                let idle = p.last_used.lock().unwrap().elapsed() >= IDLE_STOP;
+                if idle && p.busy.load(Ordering::SeqCst) == 0 && p.conn.lock().unwrap().is_some() {
+                    p.sleep();
+                    any = true;
+                }
+            }
+            if any {
+                changed(&app);
+            }
+        }
+    });
+}
+
+// ---- tool cache: lets a sleeping plugin offer its tools without running ----
+
+fn tool_cache_path() -> PathBuf {
+    persona::config_dir().join("plugin-tools.json")
+}
+
+/// The cache is only trusted for the same command line it was made with.
+fn cache_key(config: &ServerConfig) -> String {
+    format!("{} {}", config.command.as_deref().unwrap_or_default(), config.args.join(" "))
+}
+
+fn cached_tools(name: &str, config: &ServerConfig) -> Option<Vec<McpTool>> {
+    let text = std::fs::read_to_string(tool_cache_path()).ok()?;
+    let all: Value = serde_json::from_str(&text).ok()?;
+    let entry = all.get(name)?;
+    if entry["key"].as_str()? != cache_key(config) {
+        return None;
+    }
+    let tools: Vec<McpTool> = serde_json::from_value(entry["tools"].clone()).ok()?;
+    (!tools.is_empty()).then_some(tools)
+}
+
+fn save_tool_cache(name: &str, config: &ServerConfig, tools: &[McpTool]) {
+    let path = tool_cache_path();
+    let mut all: Value = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
+    all[name] = json!({ "key": cache_key(config), "tools": tools });
+    if let Ok(text) = serde_json::to_string(&all) {
+        let _ = std::fs::write(path, text);
+    }
 }
 
 impl Host {
@@ -334,6 +433,14 @@ impl Host {
         None
     }
 
+    /// The plugin and tool behind an exposed name, and a short label for it
+    /// ("browser › click"), for "Always allow".
+    pub fn tool_names(&self, exposed: &str) -> Option<(String, String, String)> {
+        let (p, t) = self.resolve(exposed)?;
+        let action = t.name.strip_prefix(&format!("{}_", p.name)).unwrap_or(&t.name).replace('_', " ");
+        Some((p.name.clone(), t.name.clone(), format!("{} › {action}", p.name)))
+    }
+
     pub fn is_plugin_tool(&self, exposed: &str) -> bool {
         exposed.contains(SEP) && self.resolve(exposed).is_some()
     }
@@ -342,7 +449,11 @@ impl Host {
     /// plugin loads when it mentions one of its trigger words.
     pub fn schemas_for(&self, context: &str) -> Vec<Value> {
         let plugins = self.plugins.lock().unwrap();
-        let running: Vec<&Arc<Plugin>> = plugins.values().filter(|p| p.status.lock().unwrap().0 == "running").collect();
+        let running: Vec<&Arc<Plugin>> = plugins
+            .values()
+            .filter(|p| matches!(p.status.lock().unwrap().0.as_str(), "running" | "sleeping" | "starting"))
+            .filter(|p| !p.tools.lock().unwrap().is_empty())
+            .collect();
         let total: usize = running.iter().map(|p| p.tools.lock().unwrap().len()).sum();
         let words: Vec<String> = context
             .to_lowercase()
@@ -379,7 +490,7 @@ impl Host {
         out
     }
 
-    /// Every running plugin's tools (for cloud models, which cope with many).
+    /// Every available plugin's tools (for cloud models, which cope with many).
     pub fn all_schemas(&self) -> Vec<Value> {
         self.schemas_for("*")
     }
@@ -420,10 +531,25 @@ impl Host {
     }
 
     /// The tool's text output, plus any images it returned.
-    pub async fn call(&self, exposed: &str, args: &Value, max_chars: usize) -> (String, Vec<Image>) {
+    pub async fn call(&self, app: &AppHandle, exposed: &str, args: &Value, max_chars: usize) -> (String, Vec<Image>) {
         let Some((p, t)) = self.resolve(exposed) else {
             return (format!("error: unknown plugin tool '{exposed}'"), vec![]);
         };
+        p.busy.fetch_add(1, Ordering::SeqCst);
+        *p.last_used.lock().unwrap() = Instant::now();
+        let out = self.call_awake(app, &p, &t, args, max_chars).await;
+        *p.last_used.lock().unwrap() = Instant::now();
+        p.busy.fetch_sub(1, Ordering::SeqCst);
+        out
+    }
+
+    async fn call_awake(&self, app: &AppHandle, p: &Arc<Plugin>, t: &McpTool, args: &Value, max_chars: usize) -> (String, Vec<Image>) {
+        if p.conn.lock().unwrap().is_none() {
+            let _ = app.emit("chat://tool", format!("Waking the {} plugin", p.name));
+            if let Err(e) = wake(app, p).await {
+                return (format!("error: plugin '{}' couldn't start: {e}", p.name), vec![]);
+            }
+        }
         let conn = p.conn.lock().unwrap().clone();
         let Some(conn) = conn else {
             return (format!("error: plugin '{}' isn't running", p.name), vec![]);

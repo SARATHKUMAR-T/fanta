@@ -54,6 +54,7 @@ export function useMood(): Mood {
   const timer = useRef<number | undefined>(undefined);
   const holding = useRef(false); // an approval is waiting: stay worried until answered
   const baseRef = useRef<Mood>("idle");
+  const lastTalk = useRef(0);
   baseRef.current = base;
 
   useEffect(() => {
@@ -92,7 +93,12 @@ export function useMood(): Mood {
     const subs = [
       listen("focus://changed", refreshBase),
       listen("tasks://changed", refreshTasks),
-      listen<string>("chat://token", () => react("talking", 1400)),
+      // Tokens stream fast: only start "talking" once, then just extend it.
+      listen<string>("chat://token", () => {
+        if (lastTalk.current > Date.now() - 900) return;
+        lastTalk.current = Date.now();
+        react("talking", 1400);
+      }),
       listen<string>("chat://tool", () => react("thinking", 20_000)),
       listen(UI_EVENTS.thinking, () => react("thinking", 20_000)),
       listen(UI_EVENTS.typing, () => react("listening", 2500)),
@@ -105,6 +111,8 @@ export function useMood(): Mood {
       listen(UI_EVENTS.error, () => react("sad", 4000)),
       listen<NewMessage>(UI_EVENTS.newMessage, (e) => onMessage(e.payload)),
       listen(UI_EVENTS.lessonReady, () => react("excited", 2600)),
+      // Back after a while away: a happy jump, then a fond look.
+      listen("presence://back", () => react("excited", 2600, false, ["love", 1800])),
       // A timer ran out: a big happy moment, then pride.
       listen<{ kind: string; today: number; goal: number }>("focus://finished", (e) =>
         e.payload.kind === "focus"
@@ -135,11 +143,12 @@ export function useMood(): Mood {
     ];
 
     // Every so often, a small idle flourish so she feels alive.
-    const IDLE_FLOURISHES: Mood[] = ["happy", "wink", "happy", "shy", "excited", "laugh"];
+    // Rarer than before, and more varied: a look of mischief, a yawn-ish doze, a hum.
+    const IDLE_FLOURISHES: Mood[] = ["happy", "wink", "shy", "laugh", "thinking", "love", new Date().getHours() >= 22 ? "sleepy" : "happy"];
     const flourish = window.setInterval(() => {
       if (!holding.current && baseRef.current === "idle" && Math.random() < 0.4)
         react(IDLE_FLOURISHES[Math.floor(Math.random() * IDLE_FLOURISHES.length)], 1200);
-    }, 40_000);
+    }, 75_000);
     const clock = window.setInterval(refreshBase, 60_000);
 
     return () => {

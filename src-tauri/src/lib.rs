@@ -6,6 +6,7 @@ mod cloud;
 mod db;
 mod desktop;
 mod focus;
+mod grants;
 mod llm;
 mod notifications;
 mod persona;
@@ -24,9 +25,9 @@ use persona::Persona;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State,
+    AppHandle, Emitter, Listener, Manager, State,
 };
 
 const HISTORY_LIMIT: usize = 20;
@@ -295,19 +296,42 @@ async fn dispatch(
     match approval {
         Some(Err(e)) => return (format!("error: {e}"), vec![]),
         Some(Ok(description)) => {
-            let _ = app.emit("chat://tool", "waiting for your approval");
-            if !approvals::ask(app, name, &description).await {
-                return (
-                    "The user declined this action. Acknowledge briefly; don't retry unless they ask.".into(),
-                    vec![],
-                );
+            // What "Always allow" would cover; nothing for deletes, overwrites and messages.
+            let names = if is_plugin { state.plugins.tool_names(name) } else { None };
+            let scope = grants::scope_for(name, args, names.as_ref().map(|n| n.2.clone()));
+            let already = scope.as_ref().is_some_and(|s| grants::allowed(app, s));
+            if !already {
+                let _ = app.emit("chat://tool", "waiting for your approval");
+                let deletes = matches!(name, "run_command" | "write_file");
+                let answer = approvals::ask(app, name, &description, scope.as_ref().map(|s| s.label()), deletes).await;
+                if !answer.approved {
+                    return (
+                        "The user declined this action. Acknowledge briefly; don't retry unless they ask.".into(),
+                        vec![],
+                    );
+                }
+                if answer.remember {
+                    let saved = match (&scope, &names) {
+                        (Some(grants::Scope::Grant(g)), _) => grants::add(app, g.clone()),
+                        (Some(grants::Scope::PluginTool { .. }), Some((plugin, tool, _))) => {
+                            let r = state.plugins.set_auto_approve(plugin, tool, true);
+                            let _ = app.emit("plugins://changed", ());
+                            r
+                        }
+                        _ => Ok(()),
+                    };
+                    if let Err(e) = saved {
+                        eprintln!("couldn't remember the approval: {e}");
+                    }
+                    let _ = app.emit("grants://changed", ());
+                }
             }
         }
         None => {}
     }
     let _ = app.emit("chat://tool", name);
     if is_plugin {
-        state.plugins.call(name, args, plugins::result_limit(cloud)).await
+        state.plugins.call(app, name, args, plugins::result_limit(cloud)).await
     } else {
         (state.tools.call(app, name, args).await, vec![])
     }
@@ -429,8 +453,98 @@ fn set_notification_category(
 }
 
 #[tauri::command]
-fn answer_approval(app: AppHandle, id: u64, approved: bool) {
-    approvals::answer(&app, id, approved);
+fn answer_approval(app: AppHandle, id: u64, approved: bool, remember: Option<bool>) {
+    approvals::answer(&app, id, approved, remember.unwrap_or(false));
+}
+
+/// Settings changed from the app, layered over persona.yaml.
+#[derive(serde::Serialize)]
+struct Prefs {
+    stealth: bool,
+    bubbles: String,
+    name: String,
+    tone: String,
+    version: String,
+}
+
+const NAME_KEY: &str = "persona_name";
+const TONE_KEY: &str = "persona_tone";
+const BUBBLES_KEY: &str = "persona_bubbles";
+
+/// Applies the overrides saved from Settings on top of persona.yaml.
+fn apply_overrides(persona: &mut persona::Persona, conn: &rusqlite::Connection) {
+    let get = |k: &str| db::get_setting(conn, k).ok().flatten().filter(|v| !v.trim().is_empty());
+    if let Some(n) = get(NAME_KEY) {
+        persona.name = n;
+    }
+    if let Some(t) = get(TONE_KEY) {
+        persona.style.tone = t;
+    }
+    if let Some(b) = get(BUBBLES_KEY) {
+        persona.notifications.bubbles = b;
+    }
+}
+
+#[tauri::command]
+fn prefs_get(app: AppHandle, state: State<'_, AppState>) -> Prefs {
+    let conn = state.db.lock().unwrap();
+    let get = |k: &str| db::get_setting(&conn, k).ok().flatten().filter(|v| !v.trim().is_empty());
+    Prefs {
+        stealth: windows::stealth(),
+        bubbles: get(BUBBLES_KEY).unwrap_or_else(|| state.persona.notifications.bubbles.clone()),
+        // What's saved, even if a restart hasn't applied it yet.
+        name: get(NAME_KEY).unwrap_or_else(|| state.persona.name.clone()),
+        tone: get(TONE_KEY).unwrap_or_else(|| state.persona.style.tone.clone()),
+        version: app.package_info().version.to_string(),
+    }
+}
+
+#[tauri::command]
+fn stealth_set(app: AppHandle, on: bool) -> Result<(), String> {
+    windows::set_stealth(&app, on).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn bubbles_set(app: AppHandle, state: State<'_, AppState>, mode: String) -> Result<(), String> {
+    if !matches!(mode.as_str(), "messages" | "urgent" | "off") {
+        return Err(format!("unknown bubble mode {mode}"));
+    }
+    db::set_setting(&state.db.lock().unwrap(), BUBBLES_KEY, &mode).map_err(err)?;
+    let _ = app.emit("prefs://changed", ());
+    Ok(())
+}
+
+/// Her name and talk style. They shape the system prompt, which is built at
+/// startup, so they apply after a restart.
+#[tauri::command]
+fn persona_set(app: AppHandle, state: State<'_, AppState>, name: String, tone: String) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 24 {
+        return Err("give her a name of 1 to 24 characters".into());
+    }
+    let conn = state.db.lock().unwrap();
+    db::set_setting(&conn, NAME_KEY, name).map_err(err)?;
+    db::set_setting(&conn, TONE_KEY, tone.trim()).map_err(err)?;
+    let _ = app.emit("prefs://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn restart_app(app: AppHandle) {
+    desktop::dnd_off(&app.state::<AppState>().db.lock().unwrap());
+    app.restart();
+}
+
+#[tauri::command]
+fn grants_list(app: AppHandle) -> Vec<grants::Grant> {
+    grants::list(&app)
+}
+
+#[tauri::command]
+fn grant_remove(app: AppHandle, kind: String, key: String) -> Result<(), String> {
+    grants::remove(&app, &kind, &key).map_err(err)?;
+    let _ = app.emit("grants://changed", ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -726,11 +840,13 @@ fn open_config_dir() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let persona = persona::load().expect("failed to load persona.yaml");
+    let mut persona = persona::load().expect("failed to load persona.yaml");
+    let conn = db::open().expect("failed to open database");
+    apply_overrides(&mut persona, &conn);
     let state = AppState {
         ollama: Ollama::new(&persona.ollama_url),
         http: reqwest::Client::new(),
-        db: Mutex::new(db::open().expect("failed to open database")),
+        db: Mutex::new(conn),
         tools: tools::Registry::with_builtins(),
         calendar: calendar::Calendar::default(),
         approvals: approvals::Approvals::default(),
@@ -782,13 +898,20 @@ pub fn run() {
                     eprintln!("plugins: {e}");
                 }
             });
+            plugins::spawn_idle_check(app.handle().clone());
 
             windows::create(app.handle())?;
 
             let chat = MenuItem::with_id(app, "chat", "Open chat", true, None::<&str>)?;
             let show = MenuItem::with_id(app, "show", "Show / hide Fanta", true, None::<&str>)?;
+            let stealth = CheckMenuItem::with_id(app, "stealth", "Stealth mode", true, windows::stealth(), None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&chat, &show, &quit])?;
+            let menu = Menu::with_items(app, &[&chat, &show, &stealth, &quit])?;
+            // Keep the tick in step when stealth is switched from Settings.
+            let stealth_item = stealth.clone();
+            app.listen("companion://mode", move |e| {
+                let _ = stealth_item.set_checked(e.payload() == "true");
+            });
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("Fanta")
@@ -800,6 +923,9 @@ pub fn run() {
                     }
                     "show" => {
                         let _ = windows::toggle_companion(app);
+                    }
+                    "stealth" => {
+                        let _ = windows::set_stealth(app, !windows::stealth());
                     }
                     "quit" => {
                         desktop::dnd_off(&app.state::<AppState>().db.lock().unwrap());
@@ -841,6 +967,13 @@ pub fn run() {
             mark_inbox_seen,
             set_notification_category,
             answer_approval,
+            grants_list,
+            prefs_get,
+            stealth_set,
+            bubbles_set,
+            persona_set,
+            restart_app,
+            grant_remove,
             chat_stop,
             app_clis,
             plugin_add_desktop,

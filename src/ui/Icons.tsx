@@ -238,3 +238,9 @@ export const TerminalIcon = (p: P) => (
     <path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4" />
   </Svg>
 );
+export const GhostIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M5 20V11a7 7 0 0 1 14 0v9l-2.3-1.6L14.3 20 12 18.4 9.7 20l-2.4-1.6L5 20Z" />
+    <path d="M9.5 11h.01M14.5 11h.01" />
+  </Svg>
+);

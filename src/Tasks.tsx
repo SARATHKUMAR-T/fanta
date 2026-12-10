@@ -5,8 +5,10 @@ import { startFocus } from "./panel/focus";
 import Character from "./companion/Character";
 import { BellIcon, ClockIcon, PlayIcon, TrashIcon } from "./ui/Icons";
 import { Twinkles, useBurst } from "./ui/kawaii";
+import { FANTA } from "./ui/fanta";
 
 export default function Tasks({ onCount }: { onCount: (n: number) => void }) {
+  const [emptyLine] = useState(() => FANTA.emptyTasks());
   const [tasks, setTasks] = useState<Task[]>([]);
   const [draft, setDraft] = useState("");
   const [showDone, setShowDone] = useState(false);
@@ -53,7 +55,8 @@ export default function Tasks({ onCount }: { onCount: (n: number) => void }) {
             <Character mood="proud" size={84} />
           </div>
           <br />
-          All clear. Add a task here, or just tell me in chat: “remind me at 4 to send the report”.
+          <b className="empty-title">{emptyLine}</b>
+          {FANTA.emptyTasksHint}
         </div>
       )}
       <ul>

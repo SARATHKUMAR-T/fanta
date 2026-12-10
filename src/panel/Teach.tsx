@@ -614,7 +614,7 @@ function Quiz({ quiz, onDone }: { quiz: Lesson["quiz"]; onDone: () => void }) {
         <div className={`quiz-score ${score === quiz.length ? "perfect" : ""}`}>
           {score === quiz.length && <Twinkles count={8} />}
           <div className="quiz-score-buddy">
-            <Character mood={score === quiz.length ? "proud" : score >= quiz.length / 2 ? "happy" : "caring"} size={56} face />
+            <Character mood={score === quiz.length ? "proud" : score >= quiz.length / 2 ? "happy" : "caring"} size={56} face still />
             {score === quiz.length && <Burst count={14} spread={60} big />}
           </div>
           <div className="quiz-score-num">

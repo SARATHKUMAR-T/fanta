@@ -1,3 +1,5 @@
+import { memo, RefObject, useEffect, useRef } from "react";
+
 /**
  * Fanta - an original chibi companion drawn in SVG, so she stays crisp at any
  * size and can change expression instantly.
@@ -304,26 +306,86 @@ function Vein() {
   );
 }
 
+// One-shot idle "beats" and how long each lasts (see character.css).
+const BEATS: { name: string; ms: number; weight: number }[] = [
+  { name: "beat-blink", ms: 260, weight: 5 },
+  { name: "beat-blink2", ms: 460, weight: 1 },
+  { name: "beat-breathe", ms: 3700, weight: 2 },
+  { name: "beat-sway", ms: 2700, weight: 2 },
+  { name: "beat-glance", ms: 3300, weight: 1 },
+  { name: "beat-boing", ms: 2700, weight: 1 },
+];
+// Moods whose look is a slow loop (nodding while focused, dozing): replayed now and then.
+const MOOD_BEATS: Partial<Record<Mood, number>> = { focus: 4900, sleepy: 4900 };
+
+function pickBeat() {
+  let r = Math.random() * BEATS.reduce((n, b) => n + b.weight, 0);
+  for (const b of BEATS) if ((r -= b.weight) < 0) return b;
+  return BEATS[0];
+}
+
+/**
+ * Brings her to life with short one-shot animations every few seconds, set
+ * straight on the SVG's class list so React doesn't re-render. Pauses while
+ * the page is hidden.
+ */
+function useLife(ref: RefObject<SVGSVGElement | null>, mood: Mood, on: boolean) {
+  useEffect(() => {
+    if (!on) return;
+    let timer: number | undefined;
+    let clear: number | undefined;
+    let n = 0;
+    const next = () => {
+      timer = window.setTimeout(beat, 2600 + Math.random() * 3400);
+    };
+    const beat = () => {
+      const el = ref.current;
+      // Hidden page, or inside something that's off screen (the panel while it's closed).
+      if (!el || document.hidden || el.closest(".life-paused")) return next();
+      // Every few beats, replay the mood's own slow loop instead.
+      const moodMs = MOOD_BEATS[mood];
+      const b = moodMs && ++n % 3 === 0 ? { name: "beat-mood", ms: moodMs } : pickBeat();
+      el.classList.add(b.name);
+      clear = window.setTimeout(() => {
+        el.classList.remove(b.name);
+        next();
+      }, b.ms);
+    };
+    next();
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(clear);
+      ref.current?.classList.remove(...BEATS.map((b) => b.name), "beat-mood");
+    };
+  }, [ref, mood, on]);
+}
+
 /**
  * `face` crops to the head, for avatars. `look` nudges the pupils (about ±3)
- * toward something, like the mouse pointer.
+ * toward something, like the mouse pointer. `still` draws a plain picture with
+ * no motion at all, for small avatars.
  */
-export default function Character({
+function Character({
   mood = "idle",
   size = 140,
   face = false,
-  look = { x: 0, y: 0 },
+  look = NO_LOOK,
+  still = false,
 }: {
   mood?: Mood;
   size?: number;
   face?: boolean;
   look?: { x: number; y: number };
+  still?: boolean;
 }) {
+  const ref = useRef<SVGSVGElement>(null);
+  useLife(ref, mood, !still);
   const blush =
     mood === "shy" ? 0.8 : mood === "love" || mood === "proud" || mood === "wink" || mood === "pout" ? 0.5 : mood === "excited" || mood === "caring" ? 0.42 : mood === "sad" ? 0.15 : 0.3;
   return (
     <svg
-      className={`character mood-${mood}`}
+      ref={ref}
+      className={`character mood-${mood}${still ? " still" : ""}`}
       viewBox={face ? "34 22 132 132" : "0 0 200 220"}
       width={size}
       height={face ? size : size * 1.1}
@@ -483,3 +545,7 @@ export default function Character({
     </svg>
   );
 }
+
+const NO_LOOK = { x: 0, y: 0 };
+
+export default memo(Character, (a, b) => a.mood === b.mood && a.size === b.size && a.face === b.face && a.still === b.still && a.look?.x === b.look?.x && a.look?.y === b.look?.y);

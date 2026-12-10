@@ -16,7 +16,7 @@ const STDERR_TAIL: usize = 40;
 
 type Pending = Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct McpTool {
     pub name: String,
     pub description: String,
@@ -56,6 +56,9 @@ impl Connection {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
+            // Its own process group, so stopping it also stops what it started
+            // (npx runs the real server as a child that would otherwise linger).
+            .process_group(0)
             .spawn()
             .map_err(|e| anyhow::anyhow!("couldn't start `{command}`: {e}"))?;
         let stdin = child.stdin.take().expect("piped stdin");
@@ -229,6 +232,14 @@ impl Connection {
 
     pub fn stop(&self) {
         if let Some(mut child) = self.child.lock().unwrap().take() {
+            if let Some(pid) = child.id() {
+                // The whole group: the server and anything it spawned.
+                let _ = std::process::Command::new("kill")
+                    .args(["-TERM", &format!("-{pid}")])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
             let _ = child.start_kill();
         }
     }

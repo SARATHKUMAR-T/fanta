@@ -1,6 +1,6 @@
 //! Pomodoro analytics, computed from the focus_sessions history.
 
-use chrono::{Datelike, Duration, Local, NaiveDate};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Timelike};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 
@@ -59,6 +59,37 @@ pub struct HistoryItem {
     pub completed: bool,
 }
 
+/// One day's focus and break time, for the focus-vs-break chart.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct DaySplit {
+    pub date: String,
+    /// "Mon", "Tue", ...
+    pub label: String,
+    pub pomodoros: i64,
+    pub focus_minutes: i64,
+    pub break_minutes: i64,
+    pub is_today: bool,
+}
+
+/// Minutes per hour of the day (24 values), to compare today with other days.
+#[derive(Serialize, Default)]
+pub struct Hours {
+    pub today_focus: Vec<f64>,
+    pub today_break: Vec<f64>,
+    pub yesterday_focus: Vec<f64>,
+    /// The average of the days with any focus in the 7 days before today.
+    pub usual_focus: Vec<f64>,
+    /// How many days `usual_focus` averages over (0: no usual yet).
+    pub usual_days: i64,
+}
+
+#[derive(Serialize, Default)]
+pub struct Yesterday {
+    pub pomodoros: i64,
+    pub focus_minutes: i64,
+    pub break_minutes: i64,
+}
+
 #[derive(Serialize)]
 pub struct Stats {
     pub today: Today,
@@ -74,6 +105,110 @@ pub struct Stats {
     /// Completed pomodoros by starting hour (0-23), last 30 days.
     pub by_hour: Vec<i64>,
     pub history: Vec<HistoryItem>,
+    /// The last 14 days, oldest first.
+    pub days: Vec<DaySplit>,
+    pub yesterday: Yesterday,
+    pub hours: Hours,
+}
+
+fn parse(ts: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(ts, db::TS).ok()
+}
+
+/// Spreads a session's minutes over the clock hours it ran in. Pauses are taken
+/// out evenly: a session paused for a fifth of its time counts 80% in each hour.
+fn spread(start: NaiveDateTime, end: NaiveDateTime, paused_secs: i64, mut add: impl FnMut(NaiveDate, usize, f64)) {
+    let wall = (end - start).num_seconds();
+    if wall <= 0 {
+        return;
+    }
+    let factor = ((wall - paused_secs).max(0)) as f64 / wall as f64;
+    let mut t = start;
+    while t < end {
+        let next_hour = (t + Duration::hours(1)).with_minute(0).and_then(|x| x.with_second(0)).unwrap_or(end);
+        let until = next_hour.min(end);
+        add(t.date(), t.hour() as usize, (until - t).num_seconds() as f64 / 60.0 * factor);
+        t = until;
+    }
+}
+
+/// Per-day focus and break minutes, and the hour-by-hour split of today, yesterday and a usual day.
+fn days_and_hours(conn: &Connection, now: NaiveDateTime) -> anyhow::Result<(Vec<DaySplit>, Hours)> {
+    let today = now.date();
+    let from = today - Duration::days(13);
+    let mut stmt = conn.prepare(
+        "SELECT kind, started_at, COALESCE(ended_at, paused_at), paused_secs, completed
+         FROM focus_sessions WHERE date(started_at) >= ?1",
+    )?;
+    let rows = stmt.query_map(params![from.format("%Y-%m-%d").to_string()], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, i64>(4)?,
+        ))
+    })?;
+    let idx = |d: NaiveDate| (d - from).num_days();
+    let mut focus = [[0f64; 24]; 14];
+    let mut brk = [[0f64; 24]; 14];
+    let mut pomodoros = [0i64; 14];
+    for row in rows {
+        let (kind, started, ended, paused_secs, completed) = row?;
+        let Some(start) = parse(&started) else { continue };
+        // A running session counts up to now.
+        let end = match ended.as_deref() {
+            Some(e) => match parse(e) {
+                Some(e) => e,
+                None => continue,
+            },
+            None => now.max(start),
+        };
+        let is_focus = kind == "focus";
+        if is_focus && completed == 1 && (0..14).contains(&idx(start.date())) {
+            pomodoros[idx(start.date()) as usize] += 1;
+        }
+        spread(start, end, paused_secs, |d, h, m| {
+            let i = idx(d);
+            if (0..14).contains(&i) {
+                if is_focus {
+                    focus[i as usize][h] += m;
+                } else {
+                    brk[i as usize][h] += m;
+                }
+            }
+        });
+    }
+    let days = (0..14)
+        .map(|i| {
+            let date = from + Duration::days(i as i64);
+            DaySplit {
+                date: date.format("%Y-%m-%d").to_string(),
+                label: date.format("%a").to_string(),
+                pomodoros: pomodoros[i],
+                focus_minutes: focus[i].iter().sum::<f64>().round() as i64,
+                break_minutes: brk[i].iter().sum::<f64>().round() as i64,
+                is_today: date == today,
+            }
+        })
+        .collect();
+    let round = |v: &[f64; 24]| v.iter().map(|m| (m * 10.0).round() / 10.0).collect::<Vec<_>>();
+    // A usual day: the days before today, in the last week, that had any focus.
+    let active: Vec<usize> = (6..13).filter(|&i| focus[i].iter().sum::<f64>() >= 1.0).collect();
+    let mut usual = [0f64; 24];
+    for &i in &active {
+        for h in 0..24 {
+            usual[h] += focus[i][h] / active.len() as f64;
+        }
+    }
+    let hours = Hours {
+        today_focus: round(&focus[13]),
+        today_break: round(&brk[13]),
+        yesterday_focus: round(&focus[12]),
+        usual_focus: round(&usual),
+        usual_days: active.len() as i64,
+    };
+    Ok((days, hours))
 }
 
 fn per_day(conn: &Connection, now: &str, from: &str, to: &str) -> anyhow::Result<Vec<(String, i64, i64)>> {
@@ -244,7 +379,18 @@ pub fn compute(conn: &Connection, goal: i64) -> anyhow::Result<Stats> {
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
+    let (days, hours) = days_and_hours(conn, parse(&now).unwrap_or_else(|| Local::now().naive_local()))?;
+    let yesterday = days
+        .iter()
+        .rev()
+        .nth(1)
+        .map(|d| Yesterday { pomodoros: d.pomodoros, focus_minutes: d.focus_minutes, break_minutes: d.break_minutes })
+        .unwrap_or_default();
+
     Ok(Stats {
+        days,
+        yesterday,
+        hours,
         week_pomodoros: week.iter().map(|d| d.pomodoros).sum(),
         week_minutes: week.iter().map(|d| d.minutes).sum(),
         today: t,
@@ -355,6 +501,36 @@ mod tests {
         assert_eq!(s.week.iter().filter(|d| d.is_today).count(), 1);
         assert_eq!(s.history.len(), 7);
         assert!(summary(&s).contains("Today: 2 of 8"));
+    }
+
+    #[test]
+    fn splits_days_and_hours() {
+        let c = conn();
+        add(&c, "focus", 0, 9, 25, true, 0, None);
+        add(&c, "short_break", 0, 10, 5, true, 0, None);
+        add(&c, "focus", 1, 9, 50, true, 600, None); // 50 focused, 10 paused: 9:00-10:00 wall
+        add(&c, "focus", 2, 14, 30, true, 0, None);
+        let s = compute(&c, 8).unwrap();
+        assert_eq!(s.days.len(), 14);
+        let today = s.days.last().unwrap();
+        assert!(today.is_today);
+        assert_eq!((today.focus_minutes, today.break_minutes, today.pomodoros), (25, 5, 1));
+        assert_eq!((s.yesterday.focus_minutes, s.yesterday.pomodoros), (50, 1));
+        assert_eq!(s.hours.today_focus[9], 25.0);
+        assert_eq!(s.hours.today_break[10], 5.0);
+        assert_eq!(s.hours.yesterday_focus[9], 50.0);
+        // usual = mean of yesterday and the day before (both active)
+        assert_eq!(s.hours.usual_days, 2);
+        assert_eq!(s.hours.usual_focus[9], 25.0);
+        assert_eq!(s.hours.usual_focus[14], 15.0);
+    }
+
+    #[test]
+    fn spreads_a_session_over_hours() {
+        let t = |s: &str| NaiveDateTime::parse_from_str(s, db::TS).unwrap();
+        let mut got = vec![];
+        spread(t("2026-12-07 09:50:00"), t("2026-12-07 10:20:00"), 0, |_, h, m| got.push((h, m)));
+        assert_eq!(got, [(9, 10.0), (10, 20.0)]);
     }
 
     #[test]

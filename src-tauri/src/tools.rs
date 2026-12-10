@@ -807,7 +807,8 @@ async fn confirm_and_send(app: &AppHandle, chat: &crate::teams::Chat, message: &
     let kind = if chat.kind == "oneOnOne" { "chat" } else { "group chat" };
     let description = format!("Send on Teams to “{}” ({kind}):\n“{}”", chat.label(), message.trim());
     let _ = app.emit("chat://tool", "waiting for your approval");
-    if !crate::approvals::ask(app, "teams", &description).await {
+    // Messages to other people always ask: nothing to remember here.
+    if !crate::approvals::ask(app, "teams", &description, None, false).await.approved {
         return Ok("The user chose not to send it. Don't retry unless they ask; offer to change the wording.".into());
     }
     crate::teams::send(app, chat, message).await?;

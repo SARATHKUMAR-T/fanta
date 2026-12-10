@@ -313,8 +313,23 @@ fn rule_triage(
     if let Some(k) = cfg.urgent_keywords.iter().find(|k| contains_phrase(&all_words, k)) {
         return Some(("urgent", format!("mentions '{k}'")));
     }
+    // Only messages people wrote are worth waking the model for; app and system
+    // notices are sorted here, which keeps the model out of memory most of the day.
+    if !PEOPLE_APPS.iter().any(|a| source.eq_ignore_ascii_case(a) || app_name.eq_ignore_ascii_case(a)) {
+        return Some(if source == "Unknown" || app_name.is_empty() {
+            ("ignore", "system notice".into())
+        } else {
+            ("fyi", "app notification".into())
+        });
+    }
     None
 }
+
+/// Apps where notifications are usually messages from people.
+const PEOPLE_APPS: &[&str] = &[
+    "Teams", "Slack", "WhatsApp", "Discord", "Telegram", "Signal", "Element", "Mattermost", "Rocket.Chat",
+    "Google Chat", "Skype", "Zulip", "Thunderbird", "Evolution", "Geary", "Mail", "Gmail", "Outlook",
+];
 
 const TRIAGE_PROMPT: &str = "You triage desktop notifications for a busy professional.
 Categories:
@@ -357,7 +372,7 @@ async fn triage(app: &AppHandle, id: i64) -> anyhow::Result<()> {
             ),
         ),
     ];
-    let out: Value = state.ollama.complete_json(&state.persona.model, &messages, &schema).await?;
+    let out: Value = state.ollama.complete_json_light(&state.persona.model, &messages, &schema).await?;
     let category = out["category"].as_str().unwrap_or("fyi");
     db::set_triage(&state.db.lock().unwrap(), id, category, out["summary"].as_str(), out["reason"].as_str())?;
     let _ = app.emit("inbox://changed", ());

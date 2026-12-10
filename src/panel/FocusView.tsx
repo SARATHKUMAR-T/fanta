@@ -1,17 +1,35 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, FocusStats, hm, parseTs, PomodoroConfig, Task } from "../api";
+import { api, FocusSession, FocusStats, hm, parseTs, PomodoroConfig, Task } from "../api";
 import Character from "../companion/Character";
-import { ChevronDownIcon, GearIcon, PauseIcon, PlayIcon, SkipIcon, StopIcon } from "../ui/Icons";
-import { Petals, Sparkle, Twinkles } from "../ui/kawaii";
+import { CheckIcon, ChevronDownIcon, GearIcon, PauseIcon, PlayIcon, SkipIcon, StopIcon } from "../ui/Icons";
+import { Burst, Petals, Sparkle, Twinkles } from "../ui/kawaii";
 import { Select } from "../ui/Select";
 import { mmss, startFocus, useFocusStatus } from "./focus";
+import { DayTimeline, FocusBreakChart, PaceChart, TodayCard } from "./focusCharts";
+import { balance, fmtMinutes, hourOf, hourRange, todayBlocks } from "./focusMath";
 
 const KIND_LABEL = { focus: "Focus", short_break: "Short break", long_break: "Long break" } as const;
+const FOCUS_PRESETS = [15, 25, 45, 60];
+type Mode = "focus" | "short_break" | "long_break";
 
-function fmtMinutes(m: number) {
-  if (m < 60) return `${m}m`;
-  return `${Math.floor(m / 60)}h ${m % 60 ? `${m % 60}m` : ""}`.trim();
+/**
+ * The session's progress, updated once a second while the Focus tab is on
+ * screen; a CSS transition on the arc makes it glide between updates.
+ */
+function useSmoothProgress(s: FocusSession | null, visible: boolean) {
+  const [p, setP] = useState(0);
+  useEffect(() => {
+    if (!s) return setP(0);
+    const total = Math.max(1, s.planned_minutes) * 60_000;
+    const end = parseTs(s.ends_at).getTime();
+    const calc = () => Math.min(1, Math.max(0, 1 - (end - (s.paused_at ? parseTs(s.paused_at).getTime() : Date.now())) / total));
+    setP(calc());
+    if (s.paused_at || !visible) return;
+    const t = setInterval(() => setP(calc()), 1000);
+    return () => clearInterval(t);
+  }, [s?.id, s?.ends_at, s?.paused_at, s?.planned_minutes, visible]);
+  return p;
 }
 
 /** A point on the ring, `p` of the way round from 12 o'clock. */
@@ -23,13 +41,14 @@ function onRing(p: number, r: number, c = 90) {
 const STAR_PATH = "M0-7c.4 3.6 3 6.3 7 7-4 .7-6.6 3.4-7 7-.4-3.6-3-6.3-7-7 4-.7 6.6-3.4 7-7Z";
 
 /** The big countdown ring: a gradient arc led by a shooting star, with milestone stars that light up. */
-function Ring({ progress, kind, running, children }: { progress: number; kind: string; running: boolean; children: React.ReactNode }) {
+function Ring({ progress, kind, running, done, children }: { progress: number; kind: string; running: boolean; done: boolean; children: React.ReactNode }) {
   const r = 78;
   const c = 2 * Math.PI * r;
   const head = onRing(progress, r);
   const brk = kind === "short_break" || kind === "long_break";
   return (
-    <div className={`big-ring ${kind} ${running ? "running" : ""}`}>
+    <div className={`big-ring ${kind} ${running ? "running" : ""} ${done ? "done" : ""}`}>
+      <span className="ring-aura" aria-hidden />
       <svg viewBox="0 0 180 180" width="180" height="180" aria-hidden>
         <defs>
           {/* the arc is drawn rotated -90°, so these points are 12 o'clock and 6 o'clock on screen */}
@@ -69,79 +88,6 @@ function Ring({ progress, kind, running, children }: { progress: number; kind: s
       <div className="ring-center">{children}</div>
     </div>
   );
-}
-
-/** Today's pomodoros against the daily goal. */
-function GoalRing({ done, goal }: { done: number; goal: number }) {
-  const r = 26;
-  const c = 2 * Math.PI * r;
-  const p = Math.min(1, done / Math.max(1, goal));
-  return (
-    <svg viewBox="0 0 64 64" width="64" height="64" className="goal-ring" role="img" aria-label={`${done} of ${goal} pomodoros`}>
-      <circle cx="32" cy="32" r={r} className="track" />
-      <circle cx="32" cy="32" r={r} className="arc" strokeDasharray={c} strokeDashoffset={c * (1 - p)} transform="rotate(-90 32 32)" />
-      <text x="32" y="37" textAnchor="middle">
-        {Math.round(p * 100)}%
-      </text>
-    </svg>
-  );
-}
-
-/** Pomodoros per day this week, with the daily goal as a dashed line. */
-function WeekChart({ week, goal }: { week: FocusStats["week"]; goal: number }) {
-  const [hover, setHover] = useState<number | null>(null);
-  const W = 340;
-  const H = 120;
-  const top = 18;
-  const base = H - 18;
-  const max = Math.max(goal, ...week.map((d) => d.pomodoros), 1);
-  const y = (v: number) => base - (v / max) * (base - top);
-  const slot = W / 7;
-  const bw = 22;
-  return (
-    <div className="chart-wrap">
-      <svg viewBox={`0 0 ${W} ${H}`} className="week-chart" role="img" aria-label="Pomodoros per day this week">
-        <line x1="0" x2={W} y1={base} y2={base} className="axis" />
-        <line x1="0" x2={W} y1={y(goal)} y2={y(goal)} className="goal-line" />
-        <text x={W} y={y(goal) - 4} textAnchor="end" className="goal-label">
-          goal {goal}
-        </text>
-        {week.map((d, i) => {
-          const x = i * slot + (slot - bw) / 2;
-          const h = Math.max(0, base - y(d.pomodoros));
-          return (
-            <g key={d.date} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
-              {/* hit target bigger than the bar */}
-              <rect x={i * slot} y={0} width={slot} height={H} fill="transparent" />
-              {h > 0 && <path className={`bar ${d.is_today ? "today" : ""}`} d={roundedTop(x, base, bw, h, 4)} />}
-              {d.pomodoros > 0 && (
-                <text x={x + bw / 2} y={base - h - 4} textAnchor="middle" className="bar-value">
-                  {d.pomodoros}
-                </text>
-              )}
-              <text x={x + bw / 2} y={H - 4} textAnchor="middle" className={`day-label ${d.is_today ? "today" : ""}`}>
-                {d.label}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
-      {hover !== null && (
-        <div className="chart-tip" style={{ left: `${((hover + 0.5) / 7) * 100}%` }}>
-          <b>{new Date(week[hover].date + "T12:00").toLocaleDateString([], { weekday: "long", day: "numeric", month: "short" })}</b>
-          <span>
-            {week[hover].pomodoros} pomodoro{week[hover].pomodoros === 1 ? "" : "s"} · {fmtMinutes(week[hover].minutes)} focused
-          </span>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** A bar path with rounded top corners, anchored flat on the baseline. */
-function roundedTop(x: number, base: number, w: number, h: number, r: number) {
-  const rr = Math.min(r, h, w / 2);
-  return `M${x} ${base} V${base - h + rr} Q${x} ${base - h} ${x + rr} ${base - h} H${x + w - rr} Q${x + w} ${base - h} ${x + w} ${base - h + rr} V${base} Z`;
 }
 
 function HourChart({ byHour }: { byHour: number[] }) {
@@ -230,11 +176,18 @@ function Settings({ config, onSaved }: { config: PomodoroConfig; onSaved: () => 
 }
 
 export default function FocusView({ visible }: { visible: boolean }) {
-  const { status, remaining, progress } = useFocusStatus();
+  const { status, remaining } = useFocusStatus();
   const [stats, setStats] = useState<FocusStats | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [taskId, setTaskId] = useState<number | undefined>(undefined);
   const [showSettings, setShowSettings] = useState(false);
+  const [mode, setMode] = useState<Mode>("focus");
+  const [minutes, setMinutes] = useState<number | null>(null);
+  // A short celebration on the ring when a session runs out.
+  const [justDone, setJustDone] = useState<FocusSession["kind"] | null>(null);
+  const prev = useRef<FocusSession | null>(null);
+  const s = status?.active ?? null;
+  const progress = useSmoothProgress(s, visible);
 
   useEffect(() => {
     if (!visible) return;
@@ -243,19 +196,59 @@ export default function FocusView({ visible }: { visible: boolean }) {
     refresh();
     refreshTasks();
     const subs = [listen("focus://changed", refresh), listen("tasks://changed", refreshTasks)];
-    const t = setInterval(refresh, 60_000);
+    // Often enough that today's minutes keep up with a running timer.
+    const t = setInterval(refresh, 30_000);
     return () => {
       subs.forEach((p) => p.then((f) => f()));
       clearInterval(t);
     };
   }, [visible]);
 
+  // Detect a session that ran out (rather than being stopped) to celebrate on the ring.
+  useEffect(() => {
+    const was = prev.current;
+    prev.current = s;
+    if (was && was.id !== s?.id && !was.paused_at && parseTs(was.ends_at).getTime() - Date.now() < 3000) {
+      setJustDone(was.kind);
+      const t = setTimeout(() => setJustDone(null), 2600);
+      return () => clearTimeout(t);
+    }
+  }, [s?.id]);
+
+  // Space starts, pauses and resumes while this tab is showing.
+  const toggleRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || (e.target as HTMLElement).closest("input, textarea, select, button, [contenteditable], [role=listbox]")) return;
+      e.preventDefault();
+      toggleRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [visible]);
+
   if (!status) return null;
-  const s = status.active;
   const cfg = status.config;
   const paused = !!s?.paused_at;
   const kind = s?.kind ?? "idle";
   const inSet = status.cycle_done % cfg.long_break_every;
+  const focusMins = minutes ?? cfg.focus_minutes;
+  const presets = [...new Set([...FOCUS_PRESETS, cfg.focus_minutes])].sort((a, b) => a - b);
+  const idleMinutes = mode === "focus" ? focusMins : mode === "short_break" ? cfg.short_break_minutes : cfg.long_break_minutes;
+
+  const start = () => {
+    if (mode === "focus") startFocus(focusMins === cfg.focus_minutes ? undefined : focusMins, taskId);
+    else api.startBreak(mode === "long_break");
+  };
+  toggleRef.current = () => (s ? (paused ? api.resumeFocus() : api.pauseFocus()) : start());
+
+  const nextUp = !s
+    ? null
+    : s.kind === "focus"
+      ? `${status.next_break === "long_break" ? "Long" : "Short"} break · ${status.next_break === "long_break" ? cfg.long_break_minutes : cfg.short_break_minutes} min${cfg.auto_start_breaks ? ", starts by itself" : ""}`
+      : `Focus · ${cfg.focus_minutes} min${cfg.auto_start_focus ? ", starts by itself" : ""}`;
+  const endsAt = s && !paused ? new Date(Date.now() + remaining).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : null;
 
   // Session log grouped by day.
   const days: { day: string; items: FocusStats["history"] }[] = [];
@@ -271,22 +264,57 @@ export default function FocusView({ visible }: { visible: boolean }) {
     return d === today ? "Today" : d === yesterday ? "Yesterday" : new Date(d).toLocaleDateString([], { weekday: "long", day: "numeric", month: "short" });
   };
 
+  const now = new Date();
+  const nowH = hourOf(now);
+  const range = stats ? hourRange([stats.hours.today_focus, stats.hours.today_break, stats.hours.yesterday_focus, stats.hours.usual_focus], nowH) : ([8, 18] as [number, number]);
+  const blocks = stats ? todayBlocks(stats.history, s, status.task_title, now) : [];
+  const bal = stats ? balance(stats.today.focus_minutes, stats.today.break_minutes, cfg.focus_minutes) : null;
+
   return (
     <section className="focus-view">
       {/* ---- timer ---- */}
-      <div className={`card timer-card ${kind} ${paused ? "paused" : ""}`}>
+      <div className={`card timer-card ${kind} ${s ? "" : `idle-${mode}`} ${paused ? "paused" : ""}`}>
         {(kind === "short_break" || kind === "long_break") && !paused && <Petals count={8} />}
         {kind === "focus" && !paused && <Twinkles count={5} className="timer-twinkles" />}
         <div className="timer-buddy" aria-hidden>
-          <Character mood={paused ? "sleepy" : kind === "focus" ? "focus" : s ? "happy" : "idle"} size={64} face />
+          <Character mood={justDone ? "proud" : paused ? "sleepy" : kind === "focus" ? "focus" : s ? "happy" : "idle"} size={52} face />
         </div>
-        <Ring progress={s ? progress : 0} kind={kind} running={!!s && !paused}>
-          <div className="ring-kind">
-            {s && !paused && <Sparkle size={9} tone={s.kind === "focus" ? "pink" : "gold"} className="kw-twinkle-inline" />}
-            {s ? (paused ? "Paused" : KIND_LABEL[s.kind]) : "Ready"}
+
+        {!s && (
+          <div className="pill-seg mode-pick" role="radiogroup" aria-label="What to start">
+            {(["focus", "short_break", "long_break"] as Mode[]).map((m) => (
+              <button key={m} role="radio" aria-checked={mode === m} className={mode === m ? "on" : ""} onClick={() => setMode(m)}>
+                {KIND_LABEL[m]}
+              </button>
+            ))}
           </div>
-          <div className="ring-time">{s ? mmss(remaining) : `${cfg.focus_minutes}:00`}</div>
-          {s && status.task_title && <div className="ring-task">{status.task_title}</div>}
+        )}
+
+        <Ring progress={s ? progress : 0} kind={s ? kind : mode} running={!!s && !paused} done={!!justDone}>
+          {justDone ? (
+            <div className="ring-done">
+              <span className="ring-done-check">
+                <CheckIcon size={26} />
+              </span>
+              <Burst count={14} spread={70} big />
+              <b>{justDone === "focus" ? "Pomodoro done!" : "Break over"}</b>
+            </div>
+          ) : (
+            <>
+              <div className="ring-kind">
+                {s && !paused && <Sparkle size={9} tone={s.kind === "focus" ? "pink" : "gold"} className="kw-twinkle-inline" />}
+                {s ? (paused ? "Paused" : KIND_LABEL[s.kind]) : `Ready to ${mode === "focus" ? "focus" : "rest"}`}
+              </div>
+              <div className="ring-time" key={s ? "run" : `${mode}-${idleMinutes}`}>
+                {s ? mmss(remaining) : `${idleMinutes}:00`}
+              </div>
+              {s ? (
+                <div className="ring-task">{paused ? "Space to resume" : status.task_title ?? `ends at ${endsAt}`}</div>
+              ) : (
+                <div className="ring-task">Space to start</div>
+              )}
+            </>
+          )}
         </Ring>
 
         <div className="cycle" title={`Long break after every ${cfg.long_break_every} pomodoros`}>
@@ -299,65 +327,85 @@ export default function FocusView({ visible }: { visible: boolean }) {
         </div>
 
         {s ? (
-          <div className="timer-controls">
-            <button className="round-btn big" onClick={() => (paused ? api.resumeFocus() : api.pauseFocus())} title={paused ? "Resume" : "Pause"}>
-              {paused ? <PlayIcon size={22} /> : <PauseIcon size={22} />}
-            </button>
-            <button className="round-btn" onClick={() => api.extendFocus(5)} title="Add 5 minutes">
-              +5
-            </button>
-            <button className="round-btn" onClick={() => api.skipFocus()} title={s.kind === "focus" ? "Skip to break" : "End break"}>
-              <SkipIcon size={18} />
-            </button>
-            <button className="round-btn" onClick={() => api.stopFocus()} title="Stop">
-              <StopIcon size={16} />
-            </button>
-          </div>
+          <>
+            <div className="timer-controls labelled">
+              <button className="ctl" onClick={() => api.extendFocus(5)} title="Add 5 minutes">
+                <span className="round-btn">+5</span>
+                <span>Add 5 min</span>
+              </button>
+              <button className="ctl main" onClick={() => (paused ? api.resumeFocus() : api.pauseFocus())} title={paused ? "Resume (Space)" : "Pause (Space)"}>
+                <span className="round-btn big">{paused ? <PlayIcon size={22} /> : <PauseIcon size={22} />}</span>
+                <span>{paused ? "Resume" : "Pause"}</span>
+              </button>
+              <button className="ctl" onClick={() => api.skipFocus()} title={s.kind === "focus" ? "Finish now and start the break" : "End the break"}>
+                <span className="round-btn">
+                  <SkipIcon size={18} />
+                </span>
+                <span>{s.kind === "focus" ? "Skip to break" : "End break"}</span>
+              </button>
+              <button className="ctl" onClick={() => api.stopFocus()} title="Stop without counting it">
+                <span className="round-btn">
+                  <StopIcon size={16} />
+                </span>
+                <span>Stop</span>
+              </button>
+            </div>
+            {nextUp && (
+              <div className="next-up">
+                <span className="muted">Up next</span> {nextUp}
+              </div>
+            )}
+          </>
         ) : (
           <>
-            <Select
-              className="task-pick"
-              value={taskId ?? 0}
-              onChange={(v) => setTaskId(v || undefined)}
-              options={[{ value: 0, label: "No task, just focus" }, ...tasks.map((t) => ({ value: t.id, label: t.title }))]}
-            />
-            <div className="timer-controls">
-              <button className="btn primary big-start" onClick={() => startFocus(undefined, taskId)}>
-                <PlayIcon size={16} /> Start pomodoro
-              </button>
-            </div>
-            <div className="break-buttons">
-              <button className="btn ghost small" onClick={() => api.startBreak(false)}>
-                Short break · {cfg.short_break_minutes}m
-              </button>
-              <button className="btn ghost small" onClick={() => api.startBreak(true)}>
-                Long break · {cfg.long_break_minutes}m
-              </button>
-            </div>
+            {mode === "focus" && (
+              <>
+                <div className="presets" role="radiogroup" aria-label="Focus length">
+                  {presets.map((m) => (
+                    <button key={m} role="radio" aria-checked={focusMins === m} className={focusMins === m ? "on" : ""} onClick={() => setMinutes(m)}>
+                      {m}
+                      <small>min</small>
+                    </button>
+                  ))}
+                </div>
+                <Select
+                  className="task-pick"
+                  value={taskId ?? 0}
+                  onChange={(v) => setTaskId(v || undefined)}
+                  options={[{ value: 0, label: "No task, just focus" }, ...tasks.map((t) => ({ value: t.id, label: t.title }))]}
+                />
+              </>
+            )}
+            <button className={`btn primary big-start ${mode !== "focus" ? "rest" : ""}`} onClick={start}>
+              <PlayIcon size={16} /> {mode === "focus" ? `Start focus · ${focusMins} min` : `Start ${KIND_LABEL[mode].toLowerCase()} · ${idleMinutes} min`}
+            </button>
           </>
         )}
       </div>
 
-      {stats && (
+      {stats && bal && (
         <>
-          {/* ---- today ---- */}
-          <div className="card today-card">
-            <GoalRing done={stats.today.pomodoros} goal={stats.today.goal} />
-            <div className="today-text">
-              <div className="today-big">
-                {stats.today.pomodoros} <span>/ {stats.today.goal} pomodoros today</span>
-              </div>
-              <div className="muted small">
-                {fmtMinutes(stats.today.focus_minutes)} focused · {fmtMinutes(stats.today.break_minutes)} breaks
-                {stats.today.interrupted > 0 && ` · ${stats.today.interrupted} stopped early`}
-              </div>
+          <TodayCard stats={stats} liveFocus={stats.today.focus_minutes} liveBreak={stats.today.break_minutes} bal={bal} />
+
+          {/* ---- your day ---- */}
+          <div className="card">
+            <div className="card-head">
+              <div className="card-title">Your day</div>
+              <span className="legend inline">
+                <span className="lg focus">Focus</span>
+                <span className="lg break">Break</span>
+              </span>
             </div>
+            <DayTimeline blocks={blocks} range={range} nowH={nowH} />
+            <PaceChart hours={stats.hours} range={range} nowH={nowH} />
           </div>
+
+          <FocusBreakChart days={stats.days} goalMinutes={stats.today.goal * cfg.focus_minutes} />
 
           {/* ---- KPIs ---- */}
           <div className="kpis">
             <div className="kpi">
-              <div className="kpi-value">{stats.streak}</div>
+              <div className="kpi-value">🔥 {stats.streak}</div>
               <div className="kpi-label">day streak · best {stats.best_streak}</div>
             </div>
             <div className="kpi">
@@ -366,23 +414,12 @@ export default function FocusView({ visible }: { visible: boolean }) {
             </div>
             <div className="kpi">
               <div className="kpi-value">{Math.round(stats.last30.completion_rate * 100)}%</div>
-              <div className="kpi-label">completed</div>
+              <div className="kpi-label">finished, not stopped</div>
             </div>
             <div className="kpi">
               <div className="kpi-value">{stats.last30.avg_per_active_day.toFixed(1)}</div>
-              <div className="kpi-label">per active day</div>
+              <div className="kpi-label">pomodoros per active day</div>
             </div>
-          </div>
-
-          {/* ---- week ---- */}
-          <div className="card">
-            <div className="card-head">
-              <div className="card-title">This week</div>
-              <span className="muted small">
-                {stats.week_pomodoros} pomodoros · {fmtMinutes(stats.week_minutes)}
-              </span>
-            </div>
-            <WeekChart week={stats.week} goal={stats.today.goal} />
           </div>
 
           {/* ---- tasks & hours ---- */}
@@ -393,7 +430,7 @@ export default function FocusView({ visible }: { visible: boolean }) {
                 <span className="muted small">30 days</span>
               </div>
               <ul className="task-bars">
-                {stats.by_task.map((t) => {
+                {stats.by_task.map((t, i) => {
                   const max = Math.max(...stats.by_task.map((x) => x.minutes), 1);
                   return (
                     <li key={t.title} title={`${t.pomodoros} pomodoros · ${fmtMinutes(t.minutes)}`}>
@@ -404,7 +441,7 @@ export default function FocusView({ visible }: { visible: boolean }) {
                         </b>
                       </div>
                       <div className="task-bar-track">
-                        <div className="task-bar-fill" style={{ width: `${(t.minutes / max) * 100}%` }} />
+                        <div className="task-bar-fill" style={{ width: `${(t.minutes / max) * 100}%`, animationDelay: `${i * 60}ms` }} />
                       </div>
                     </li>
                   );

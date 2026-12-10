@@ -4,6 +4,30 @@ All notable changes to Fanta are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
+### Added
+
+- **Stealth mode**: Fanta tucks herself into a small icon at the right edge of the screen, below the browser's toolbars; click it and the chat hangs below it like a notepad. Switch it from the ghost button in the chat header, Settings → General or the tray menu. It's remembered across restarts, and Fanta goes back to her old spot when you switch it off.
+- **Always allow**: approval cards offer *Allow once*, *Always allow ‹app or site›* and *Not now*. Opening an app or website, app CLIs and browser/desktop plugin actions can be remembered; anything that deletes or overwrites, and messages sent for you, still ask every time. Settings → Permissions lists everything allowed, with a remove button.
+- **Fanta in her own words**: greetings, empty states, approval titles and errors are written in her voice, she says "welcome back" after you've been away for 30 minutes or more, and the first pomodoro of the day gets its own celebration.
+- **Settings, simplified**: a short list of sections (General, Fanta, Model, Voice, Connections, Permissions, Plugins, About), each a page of plain rows. Her name and talk style can be changed from the app.
+- **Pomodoro charts**: a "Today" card with focus time, break time and pomodoros against yesterday, and a focus/break balance with a hint when breaks run short or long. "Your day" shows today's sessions on a timeline and a pace chart of focus built up over the day: today against yesterday and your usual day, with "ahead of" or "behind" your usual pace. "Focus & breaks" stacks both per day over 7 or 14 days, against the daily goal and last week.
+- **Pomodoro timer**: pick Focus, Short break or Long break before starting, quick lengths (15, 25, 45, 60 min), the time it ends, what comes next, labelled controls, and Space to start, pause or resume.
+
+### Performance
+
+- About 5× less idle CPU: her idle animations are short moments every few seconds instead of loops redrawn every frame, small avatars are still pictures, and the panel stops its timers while it's hidden.
+- About 220 MB less memory at idle: plugins (the browser and desktop servers) sleep until one of their tools is used and go back to sleep after 10 minutes, and stopping one also stops the processes it started.
+- Panel tabs load the first time you open them; chat replies stream in batches and turn into Markdown when they finish.
+- Notification sorting only asks the model about messages from people, with a small context and a 2-minute keep-alive, so Ollama isn't held in memory all day. Speech recognition is unloaded after 10 minutes unused, and idle time is read over D-Bus instead of starting a process every 15 seconds.
+
+### Changed
+
+- **Companion**: Fanta is about a quarter smaller on the desktop, and she stays exactly where you put her (a spot saved at the old size is converted once). In stealth mode the icon sits at the right edge below a maximized browser's tabs, toolbar and bookmarks bar, so it doesn't cover their buttons.
+- **Pomodoro animations**: the ring glides smoothly instead of ticking each second, with a soft halo that breathes while running, a pulse when paused and a check-mark burst when a session ends; the card's colour follows focus or break, and the charts draw themselves in. Reduced-motion settings turn the animations off.
+
+
 ## [0.1.1] - 2026-12-07
 
 ### Added
@@ -47,6 +71,7 @@ The first public release, for Linux (x86_64), packaged as `.deb`, `.rpm` and `.A
 
 - A strict Content Security Policy for the app windows.
 
-[Unreleased]: https://github.com/SARATHKUMAR-T/fanta/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/SARATHKUMAR-T/fanta/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/SARATHKUMAR-T/fanta/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/SARATHKUMAR-T/fanta/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/SARATHKUMAR-T/fanta/releases/tag/v0.1.0

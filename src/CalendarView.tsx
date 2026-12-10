@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, CalEvent, CalendarStatus, hm, parseTs, toTs } from "./api";
+import { FANTA } from "./ui/fanta";
 
 function dayStart(offset: number) {
   const d = new Date();
@@ -10,6 +11,7 @@ function dayStart(offset: number) {
 }
 
 export default function CalendarView({ onConnect }: { onConnect: () => void }) {
+  const [noMeetings] = useState(() => FANTA.noMeetings());
   const [status, setStatus] = useState<CalendarStatus | null>(null);
   const [days, setDays] = useState<{ label: string; events: CalEvent[] }[]>([]);
   const [now, setNow] = useState(Date.now());
@@ -55,7 +57,7 @@ export default function CalendarView({ onConnect }: { onConnect: () => void }) {
       {days.map((d) => (
         <div key={d.label} className="day">
           <h3>{d.label}</h3>
-          {d.events.length === 0 && <p className="muted">No meetings.</p>}
+          {d.events.length === 0 && <p className="muted">{noMeetings}</p>}
           <ul>
             {d.events.map((e) => {
               const start = parseTs(e.start_at).getTime();

@@ -13,6 +13,12 @@ const data: Record<string, (args: any) => unknown> = {
   brain_models: () => ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"],
   panel_expanded: () => params.has("expanded"),
   browser_mode: () => ({ installed: true, uses_my_chrome: true, has_token: false }),
+  prefs_get: () => ({ stealth: params.has("stealth"), bubbles: "messages", name: "Fanta", tone: "cheerful", version: "0.2.0" }),
+  grants_list: () => [
+    { kind: "site", key: "netflix.com", label: "netflix.com", created: ts(-200) },
+    { kind: "app", key: "firefox", label: "Firefox", created: ts(-900) },
+  ],
+  companion_bubble: () => (params.has("stealth") ? { x: params.has("peek") ? 340 : 56, y: 0, dx: 0, below: true, stealth: true } : { x: 85, y: 200, dx: 0, below: false, stealth: false }),
   app_clis: () => [],
   get_persona: () => ({ name: "Fanta", tagline: "your calm focus coach", model: "qwen3:4b-instruct", notifications: { bubbles: "messages" } }),
   brain_status: () => ({
@@ -69,7 +75,26 @@ const data: Record<string, (args: any) => unknown> = {
     const hist = (offset: number, kind: string, task: string | null, start: number, mins: number, done = true) => ({
       id: offset * 100 + start, kind, task_title: task, started_at: ts(-offset * 1440 - start), ended_at: ts(-offset * 1440 - start + mins), planned_minutes: 25, actual_minutes: mins, completed: done,
     });
+    // 14 days of focus/break minutes, and hour-by-hour minutes for today, yesterday and a usual day.
+    const fm = [150, 175, 0, 0, 120, 200, 160, 140, 190, 95, 0, 0, 210, 137];
+    const days = fm.map((f, i) => {
+      const d = new Date(today);
+      d.setDate(today.getDate() - (13 - i));
+      return { date: d.toISOString().slice(0, 10), label: d.toLocaleDateString("en", { weekday: "short" }), pomodoros: Math.round(f / 25), focus_minutes: f, break_minutes: Math.round(f * 0.22), is_today: i === 13 };
+    });
+    const at = (pairs: [number, number][]) => { const a = new Array(24).fill(0); pairs.forEach(([h, m]) => (a[h] = m)); return a; };
+    const nowH = today.getHours();
+    const todayFocus = at([[9, 25], [10, 37], [11, 25], [12, 0], [13, 25], [14, 25]].filter(([h]) => h <= nowH) as [number, number][]);
     return {
+      days,
+      yesterday: { pomodoros: 8, focus_minutes: 210, break_minutes: 46 },
+      hours: {
+        today_focus: todayFocus,
+        today_break: at([[9, 5], [10, 5], [11, 15], [13, 5]]),
+        yesterday_focus: at([[8, 20], [9, 45], [10, 50], [11, 25], [14, 30], [15, 40]]),
+        usual_focus: at([[9, 20], [10, 35], [11, 30], [12, 5], [14, 25], [15, 30], [16, 20], [17, 10]]),
+        usual_days: 5,
+      },
       today: { pomodoros: 5, focus_minutes: 137, break_minutes: 30, interrupted: 1, goal: 8 },
       week, week_pomodoros: 23, week_minutes: 575, streak: 6, best_streak: 11,
       last30: { pomodoros: 96, focus_minutes: 2460, completion_rate: 0.91, active_days: 18, avg_per_active_day: 5.3 },

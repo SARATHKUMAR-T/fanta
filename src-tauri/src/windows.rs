@@ -16,14 +16,38 @@ pub const COMPANION: &str = "companion";
 pub const PANEL: &str = "panel";
 
 /// Logical sizes. The companion grows upward when it shows a speech bubble.
-const COMPANION_SIZE: (f64, f64) = (170.0, 200.0);
+const COMPANION_SIZE: (f64, f64) = (130.0, 156.0);
+/// The size `companion_pos` was saved for, before sizes were recorded with it.
+const OLD_COMPANION_SIZE: (f64, f64) = (170.0, 200.0);
+/// The companion size (logical "w,h") that the saved spot belongs to.
+const POS_SIZE_KEY: &str = "companion_pos_size";
 const COMPANION_BUBBLE_SIZE: (f64, f64) = (320.0, 410.0);
 const PANEL_SIZE: (f64, f64) = (420.0, 660.0);
 const MARGIN: i32 = 24;
 const POS_KEY: &str = "companion_pos";
 
+/// Stealth mode: Fanta is just an icon in the top-right corner of the screen,
+/// and the panel hangs below it like a dropdown notepad.
+const STEALTH_ICON: f64 = 56.0;
+/// The window when the icon shows a "peek" (a bubble) below itself.
+const STEALTH_PEEK_SIZE: (f64, f64) = (340.0, 360.0);
+/// The notepad-sized panel under the icon.
+const STEALTH_PANEL_SIZE: (f64, f64) = (380.0, 580.0);
+/// Gap between the icon and the screen's right edge, and between the icon and the panel.
+const STEALTH_INSET: i32 = 12;
+/// How far below the top of the usable area the icon sits: clear of a maximized
+/// browser's tab strip, toolbar and bookmarks bar, whose buttons live in that corner.
+const STEALTH_TOP: f64 = 124.0;
+const STEALTH_GAP: i32 = 6;
+pub const STEALTH_KEY: &str = "stealth";
+
 /// Whether the panel fills the screen instead of sitting beside Fanta.
 static EXPANDED: AtomicBool = AtomicBool::new(false);
+static STEALTH: AtomicBool = AtomicBool::new(false);
+
+pub fn stealth() -> bool {
+    STEALTH.load(Ordering::Relaxed)
+}
 
 /// Where Fanta stands and how her window is laid out around her.
 ///
@@ -59,6 +83,8 @@ pub struct CompanionLayout {
     pub dx: f64,
     /// The bubble goes below her: there is no room above.
     pub below: bool,
+    /// Stealth mode: the window is the corner icon (plus a peek below it).
+    pub stealth: bool,
 }
 
 fn layout_of(g: &Geometry, scale: f64) -> CompanionLayout {
@@ -68,6 +94,7 @@ fn layout_of(g: &Geometry, scale: f64) -> CompanionLayout {
         y: g.feet.1 as f64 / scale,
         dx: (g.feet.0 - w / 2) as f64 / scale,
         below: g.below,
+        stealth: stealth(),
     }
 }
 
@@ -136,7 +163,23 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         .build()?;
     place_companion(app, &companion);
+    STEALTH.store(
+        db::get_setting(&app.state::<AppState>().db.lock().unwrap(), STEALTH_KEY).ok().flatten().as_deref() == Some("1"),
+        Ordering::Relaxed,
+    );
     companion.show()?;
+    if stealth() {
+        // A move asked for before the window is mapped can be lost, so place the
+        // corner icon once it's on screen (and again once the WM has settled it).
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            for ms in [50, 300] {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                GEOMETRY.lock().unwrap().rect = None;
+                let _ = apply_layout(&app2);
+            }
+        });
+    }
 
     let panel = WebviewWindowBuilder::new(app, PANEL, WebviewUrl::App("index.html?view=panel".into()))
         .title("Fanta")
@@ -187,10 +230,29 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 
 /// Restores the saved spot, or defaults to the bottom-right of the screen.
 fn place_companion(app: &AppHandle, w: &WebviewWindow) {
-    let saved = db::get_setting(&app.state::<AppState>().db.lock().unwrap(), POS_KEY).ok().flatten();
+    let (saved, saved_size) = {
+        let state = app.state::<AppState>();
+        let conn = state.db.lock().unwrap();
+        (db::get_setting(&conn, POS_KEY).ok().flatten(), db::get_setting(&conn, POS_SIZE_KEY).ok().flatten())
+    };
+    let scale = w.scale_factor().unwrap_or(1.0);
     let pos = saved.and_then(|s| {
         let (x, y) = s.split_once(',')?;
         Some(PhysicalPosition::new(x.parse::<i32>().ok()?, y.parse::<i32>().ok()?))
+    });
+    // The spot is the compact window's corner; if she was saved at another size,
+    // keep her feet where they were rather than the corner.
+    let was = saved_size
+        .and_then(|s| {
+            let (w, h) = s.split_once(',')?;
+            Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?))
+        })
+        .unwrap_or(OLD_COMPANION_SIZE);
+    let pos = pos.map(|p| {
+        PhysicalPosition::new(
+            p.x + ((was.0 - COMPANION_SIZE.0) / 2.0 * scale).round() as i32,
+            p.y + ((was.1 - COMPANION_SIZE.1) * scale).round() as i32,
+        )
     });
     let monitor = w.primary_monitor().ok().flatten();
     let pos = match (pos, &monitor) {
@@ -214,12 +276,20 @@ fn place_companion(app: &AppHandle, w: &WebviewWindow) {
         _ => PhysicalPosition::new(100, 100),
     };
     let _ = w.set_position(pos);
-    let scale = w.scale_factor().unwrap_or(1.0);
+    save_pos(app, pos.x, pos.y);
     let (cw, ch) = ((COMPANION_SIZE.0 * scale) as i32, (COMPANION_SIZE.1 * scale) as i32);
     let mut g = GEOMETRY.lock().unwrap();
     g.anchor = Some((pos.x + cw / 2, pos.y + ch));
     g.rect = Some((pos.x, pos.y, cw, ch));
     g.feet = (cw / 2, ch);
+}
+
+/// Saves where the compact window goes, with the size it's for.
+fn save_pos(app: &AppHandle, x: i32, y: i32) {
+    let state = app.state::<AppState>();
+    let conn = state.db.lock().unwrap();
+    let _ = db::set_setting(&conn, POS_KEY, &format!("{x},{y}"));
+    let _ = db::set_setting(&conn, POS_SIZE_KEY, &format!("{},{}", COMPANION_SIZE.0, COMPANION_SIZE.1));
 }
 
 /// On screen: shown and not minimized.
@@ -249,6 +319,16 @@ fn layout_panel(app: &AppHandle, expanded: bool) -> tauri::Result<()> {
         p.unmaximize()?;
     }
     let scale = p.scale_factor()?;
+    if stealth() {
+        let (w, h) = ((STEALTH_PANEL_SIZE.0 * scale) as i32, (STEALTH_PANEL_SIZE.1 * scale) as i32);
+        let Some((ix, iy, iw, ih)) = stealth_icon_rect(&c)? else { return Ok(()) };
+        let size = PhysicalSize::new(w as u32, h as u32);
+        if !p.is_visible()? || p.outer_size()? != size {
+            p.set_size(size)?;
+        }
+        // Right edges line up and it hangs just under the icon, like a dropdown.
+        return p.set_position(PhysicalPosition::new(ix + iw - w, iy + ih + (STEALTH_GAP as f64 * scale) as i32));
+    }
     let compact = PhysicalSize::new((PANEL_SIZE.0 * scale) as u32, (PANEL_SIZE.1 * scale) as u32);
     // The cached size goes stale while the window is hidden, so always resize then.
     if !p.is_visible()? || p.outer_size()? != compact {
@@ -363,6 +443,10 @@ pub fn drag_companion(app: &AppHandle) -> tauri::Result<()> {
 /// window ends up once the button is released; until then her window keeps its
 /// size, and any bubble opened or closed meanwhile is applied afterwards.
 pub fn begin_drag(app: &AppHandle) -> tauri::Result<()> {
+    // The stealth icon stays in its corner.
+    if stealth() {
+        return Ok(());
+    }
     let Some(c) = app.get_webview_window(COMPANION) else { return Ok(()) };
     {
         let mut g = GEOMETRY.lock().unwrap();
@@ -399,11 +483,7 @@ pub fn begin_drag(app: &AppHandle) -> tauri::Result<()> {
                 let (ax, ay) = (x + g.feet.0, y + g.feet.1);
                 let (cw, ch) = ((COMPANION_SIZE.0 * scale) as i32, (COMPANION_SIZE.1 * scale) as i32);
                 // Saved as where the compact window goes, so a bubble doesn't shift her on restart.
-                let _ = db::set_setting(
-                    &app.state::<AppState>().db.lock().unwrap(),
-                    POS_KEY,
-                    &format!("{},{}", ax - cw / 2, ay - ch),
-                );
+                save_pos(&app, ax - cw / 2, ay - ch);
             }
         }
         // Re-fit the window around her new spot (and apply a bubble that came or went mid-drag).
@@ -445,9 +525,12 @@ pub fn set_companion_bubble(app: &AppHandle, bubble: bool) -> tauri::Result<Comp
 /// companion view where she stands in it.
 fn apply_layout(app: &AppHandle) -> tauri::Result<CompanionLayout> {
     let Some(c) = app.get_webview_window(COMPANION) else {
-        return Ok(CompanionLayout { x: COMPANION_SIZE.0 / 2.0, y: COMPANION_SIZE.1, dx: 0.0, below: false });
+        return Ok(CompanionLayout { x: COMPANION_SIZE.0 / 2.0, y: COMPANION_SIZE.1, dx: 0.0, below: false, stealth: stealth() });
     };
     let scale = c.scale_factor()?;
+    if stealth() {
+        return apply_stealth_layout(app, &c, scale);
+    }
     let mut g = GEOMETRY.lock().unwrap();
     if g.dragging {
         // Applied when the drag ends.
@@ -482,6 +565,64 @@ fn apply_layout(app: &AppHandle) -> tauri::Result<CompanionLayout> {
     }
     let _ = app.emit_to(COMPANION, "companion://layout", layout);
     Ok(layout)
+}
+
+/// The corner icon's rect (physical): at the right edge of the primary monitor's
+/// usable area, below a maximized browser's toolbars (`STEALTH_TOP`).
+fn stealth_icon_rect(c: &WebviewWindow) -> tauri::Result<Option<(i32, i32, i32, i32)>> {
+    let Some(m) = c.primary_monitor()?.or(c.current_monitor()?) else { return Ok(None) };
+    let scale = m.scale_factor();
+    let a = m.work_area();
+    let size = (STEALTH_ICON * scale) as i32;
+    let inset = (STEALTH_INSET as f64 * scale) as i32;
+    let right = a.position.x + a.size.width as i32 - inset;
+    Ok(Some((right - size, a.position.y + (STEALTH_TOP * scale) as i32, size, size)))
+}
+
+/// Stealth: the window is the icon, or (with a bubble) a taller window whose
+/// top-right corner is the icon, so the icon never moves while the peek opens.
+fn apply_stealth_layout(app: &AppHandle, c: &WebviewWindow, scale: f64) -> tauri::Result<CompanionLayout> {
+    let Some((ix, iy, iw, ih)) = stealth_icon_rect(c)? else {
+        return Ok(CompanionLayout { x: 0.0, y: 0.0, dx: 0.0, below: true, stealth: true });
+    };
+    let mut g = GEOMETRY.lock().unwrap();
+    let rect = if g.bubble {
+        let (w, h) = ((STEALTH_PEEK_SIZE.0 * scale) as i32, (STEALTH_PEEK_SIZE.1 * scale) as i32);
+        (ix + iw - w, iy, w, h)
+    } else {
+        (ix, iy, iw, ih)
+    };
+    let changed = g.rect != Some(rect);
+    g.rect = Some(rect);
+    let layout = CompanionLayout { x: rect.2 as f64 / scale, y: 0.0, dx: 0.0, below: true, stealth: true };
+    drop(g);
+    if changed {
+        move_resize(c, rect.0, rect.1, rect.2, rect.3)?;
+    }
+    let _ = app.emit_to(COMPANION, "companion://layout", layout);
+    Ok(layout)
+}
+
+/// Turns stealth mode on or off (remembered), and moves Fanta and the panel to match.
+pub fn set_stealth(app: &AppHandle, on: bool) -> tauri::Result<()> {
+    STEALTH.store(on, Ordering::Relaxed);
+    let _ = db::set_setting(&app.state::<AppState>().db.lock().unwrap(), STEALTH_KEY, if on { "1" } else { "0" });
+    {
+        // Back from stealth: the normal window goes back around her saved spot.
+        let mut g = GEOMETRY.lock().unwrap();
+        g.rect = None;
+    }
+    if let Some(c) = app.get_webview_window(COMPANION) {
+        c.show()?;
+    }
+    apply_layout(app)?;
+    if panel_visible(app) && !panel_expanded() {
+        position_panel(app)?;
+        settle(app);
+    }
+    let _ = app.emit("companion://mode", on);
+    let _ = app.emit("prefs://changed", ());
+    Ok(())
 }
 
 /// The bubble-sized window around Fanta's feet at `anchor`: above her when there's

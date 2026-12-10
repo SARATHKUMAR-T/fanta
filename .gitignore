@@ -28,3 +28,5 @@ src-tauri/target
 src-tauri/gen
 src-tauri/.tools
 __pycache__/
+# Logs from the browser plugin (Playwright MCP)
+src-tauri/.playwright-mcp/

@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
@@ -163,14 +163,33 @@ pub async fn install(app: &AppHandle) -> anyhow::Result<()> {
 
 // ---------------- listen ----------------
 
-fn whisper() -> anyhow::Result<&'static Mutex<WhisperContext>> {
-    static CTX: OnceLock<Mutex<WhisperContext>> = OnceLock::new();
-    if let Some(c) = CTX.get() {
-        return Ok(c);
+/// The speech model (~150-300 MB), loaded on first use and let go after a while
+/// without being used, so it doesn't sit in memory all day.
+static WHISPER: Mutex<Option<(std::sync::Arc<WhisperContext>, std::time::Instant)>> = Mutex::new(None);
+const WHISPER_IDLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+fn whisper() -> anyhow::Result<std::sync::Arc<WhisperContext>> {
+    let mut slot = WHISPER.lock().unwrap();
+    if let Some((ctx, used)) = slot.as_mut() {
+        *used = std::time::Instant::now();
+        return Ok(ctx.clone());
     }
-    let ctx = WhisperContext::new_with_params(whisper_path(), WhisperContextParameters::default())
-        .map_err(|e| anyhow::anyhow!("couldn't load speech recognition: {e}"))?;
-    Ok(CTX.get_or_init(|| Mutex::new(ctx)))
+    let ctx = std::sync::Arc::new(
+        WhisperContext::new_with_params(whisper_path(), WhisperContextParameters::default())
+            .map_err(|e| anyhow::anyhow!("couldn't load speech recognition: {e}"))?,
+    );
+    *slot = Some((ctx.clone(), std::time::Instant::now()));
+    drop(slot);
+    // Check now and then whether it can be let go.
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let mut slot = WHISPER.lock().unwrap();
+        if slot.as_ref().is_some_and(|(_, used)| used.elapsed() >= WHISPER_IDLE) {
+            *slot = None;
+            return;
+        }
+    });
+    Ok(ctx)
 }
 
 fn rms(frame: &[i16]) -> f32 {
@@ -242,7 +261,7 @@ fn record(app: &AppHandle, voice: &Voice) -> anyhow::Result<Vec<f32>> {
 }
 
 fn transcribe(samples: &[f32]) -> anyhow::Result<String> {
-    let ctx = whisper()?.lock().unwrap();
+    let ctx = whisper()?;
     let mut state = ctx.create_state().map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_language(Some("en"));

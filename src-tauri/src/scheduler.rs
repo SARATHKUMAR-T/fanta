@@ -2,7 +2,7 @@
 //! speak up on its own (morning brief, gentle nudges) during the workday.
 
 use chrono::{Local, NaiveDateTime};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -19,6 +19,20 @@ const LAST_BRIEF: &str = "last_brief_date";
 const LAST_NUDGE: &str = "last_nudge_at";
 
 static SPEAKING: AtomicBool = AtomicBool::new(false);
+/// Idle time at the last tick (0 when unknown).
+static LAST_IDLE_MS: AtomicU64 = AtomicU64::new(0);
+/// Away this long, then back: Fanta says hello again.
+const AWAY_MS: u64 = 30 * 60 * 1000;
+
+/// Notices the user coming back after a while away (`presence://back`, payload:
+/// minutes away), so Fanta can greet them.
+async fn watch_presence(app: &AppHandle) {
+    let Some(idle) = desktop::idle_ms().await else { return };
+    let before = LAST_IDLE_MS.swap(idle, Ordering::SeqCst);
+    if before >= AWAY_MS && idle < 60_000 {
+        let _ = app.emit("presence://back", before / 60_000);
+    }
+}
 
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
@@ -32,6 +46,7 @@ pub fn spawn(app: AppHandle) {
             if let Err(e) = calendar::heads_up(&app) {
                 eprintln!("calendar heads-up: {e}");
             }
+            watch_presence(&app).await;
             if let Err(e) = proactive(&app).await {
                 eprintln!("proactive: {e}");
             }
@@ -88,7 +103,7 @@ async fn proactive(app: &AppHandle) -> anyhow::Result<()> {
                   and suggest what to focus on first, fitting around meetings. 2-4 sentences.",
             )
         } else {
-            let idle_ok = desktop::idle_ms().is_none_or(|ms| ms < MAX_IDLE_MS);
+            let idle_ok = LAST_IDLE_MS.load(Ordering::SeqCst) < MAX_IDLE_MS;
             let running = db::active_session(&conn)?.is_some();
             let has_tasks = !db::list_tasks(&conn, false)?.is_empty();
             let since_focus = db::last_focus_activity(&conn)?.and_then(|t| minutes_since(&t)).unwrap_or(i64::MAX);

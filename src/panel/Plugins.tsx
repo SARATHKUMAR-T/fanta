@@ -28,7 +28,7 @@ const PRESETS: Preset[] = [
 const EXTENSION_URL = "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm";
 
 /** Lets the browser tools use the user's own Chrome profile (logins, cookies, tabs) instead of a blank one. */
-function BrowserSetup({ run }: { run: (action: () => Promise<void>) => Promise<void> }) {
+export function BrowserSetup({ run }: { run: (action: () => Promise<void>) => Promise<void> }) {
   const [mode, setMode] = useState<BrowserMode | null>(null);
   const [token, setToken] = useState("");
   const refresh = () => api.browserMode().then(setMode).catch(() => setMode(null));
@@ -160,8 +160,8 @@ function PluginRow({
         <div className="plugin-main">
           <div className="plugin-name">{p.name}</div>
           <div className="muted tiny">
-            {p.status === "running"
-              ? `${p.tools.length} tools · ${mode === "auto" ? "runs without asking" : mode === "custom" ? `${autoCount} of ${actions.length} actions run without asking` : "asks before acting"}`
+            {p.status === "running" || p.status === "sleeping"
+              ? `${p.status === "sleeping" ? "Asleep, wakes when needed" : `${p.tools.length} tools`} · ${mode === "auto" ? "runs without asking" : mode === "custom" ? `${autoCount} of ${actions.length} actions run without asking` : "asks before acting"}`
               : p.status === "error"
                 ? p.detail
                 : p.status === "starting"

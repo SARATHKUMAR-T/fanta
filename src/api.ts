@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 /** Where Fanta stands inside her window, in px from its top-left (her feet). */
-export type CompanionLayout = { x: number; y: number; dx: number; below: boolean };
+export type CompanionLayout = { x: number; y: number; dx: number; below: boolean; stealth: boolean };
 
 export type Persona = {
   name: string;
@@ -63,7 +63,15 @@ export type FocusStatus = {
   next_break: "short_break" | "long_break";
 };
 
+/** One day's focus and break time. */
+export type DaySplit = { date: string; label: string; pomodoros: number; focus_minutes: number; break_minutes: number; is_today: boolean };
+
 export type FocusStats = {
+  /** The last 14 days, oldest first. */
+  days: DaySplit[];
+  yesterday: { pomodoros: number; focus_minutes: number; break_minutes: number };
+  /** Minutes per clock hour (24 values) of today, yesterday and a usual day (average of the active days in the week before). */
+  hours: { today_focus: number[]; today_break: number[]; yesterday_focus: number[]; usual_focus: number[]; usual_days: number };
   today: { pomodoros: number; focus_minutes: number; break_minutes: number; interrupted: number; goal: number };
   week: { date: string; label: string; pomodoros: number; minutes: number; is_today: boolean }[];
   week_pomodoros: number;
@@ -142,7 +150,21 @@ export type DeviceCode = {
   message: string;
 };
 
-export type ApprovalRequest = { id: number; tool: string; text: string };
+export type ApprovalRequest = {
+  id: number;
+  tool: string;
+  text: string;
+  /** What "Always allow" would cover ("netflix.com", "Firefox"); null when this kind of action always asks. */
+  always: string | null;
+  /** Deletes or overwrites something: these always ask. */
+  deletes: boolean;
+};
+
+/** Settings changed from the app (stored in the settings table, over persona.yaml). */
+export type Prefs = { stealth: boolean; bubbles: "messages" | "urgent" | "off"; name: string; tone: string; version: string };
+
+/** Something Fanta may do without asking again. */
+export type Grant = { kind: "app" | "site"; key: string; label: string; created: string };
 
 /** Which message a reply box is answering. Sent as the "ui://reply-to" event. */
 export type ReplyTarget = { id: number; sender: string; chat: string | null; text: string };
@@ -166,7 +188,8 @@ export type BrowserMode = { installed: boolean; uses_my_chrome: boolean; has_tok
 
 export type PluginInfo = {
   name: string;
-  status: "disabled" | "starting" | "running" | "error";
+  /** "sleeping": not running to save memory; wakes on its first use. */
+  status: "disabled" | "sleeping" | "starting" | "running" | "error";
   detail: string | null;
   command: string;
   triggers: string[];
@@ -249,7 +272,17 @@ export const api = {
   markInboxSeen: () => invoke<void>("mark_inbox_seen"),
   setNotificationCategory: (id: number, category: Category) =>
     invoke<void>("set_notification_category", { id, category }),
-  answerApproval: (id: number, approved: boolean) => invoke<void>("answer_approval", { id, approved }),
+  /** `remember`: "Always allow" - don't ask again for the same app or site. */
+  answerApproval: (id: number, approved: boolean, remember = false) => invoke<void>("answer_approval", { id, approved, remember }),
+  grantsList: () => invoke<Grant[]>("grants_list"),
+  prefsGet: () => invoke<Prefs>("prefs_get"),
+  /** Stealth mode: Fanta shrinks to an icon in the top-right corner; the panel hangs below it. */
+  stealthSet: (on: boolean) => invoke<void>("stealth_set", { on }),
+  bubblesSet: (mode: Prefs["bubbles"]) => invoke<void>("bubbles_set", { mode }),
+  /** Name and talk style; they apply after a restart. */
+  personaSet: (name: string, tone: string) => invoke<void>("persona_set", { name, tone }),
+  restartApp: () => invoke<void>("restart_app"),
+  grantRemove: (kind: string, key: string) => invoke<void>("grant_remove", { kind, key }),
   chatStop: () => invoke<void>("chat_stop"),
   calendarStatus: () => invoke<CalendarStatus>("calendar_status"),
   calendarSignIn: (clientId: string, tenant: string) => invoke<DeviceCode>("calendar_sign_in", { clientId, tenant }),

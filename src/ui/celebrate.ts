@@ -47,6 +47,17 @@ export function celebration(f: FocusFinished): Celebration {
       secondary: f.auto_started ? { label: "Skip break", run: () => api.skipFocus() } : { label: "Not now", run: () => {} },
     };
   }
+  if (f.today === 1) {
+    return {
+      tone: "done",
+      kaomoji: "(ง •̀_•́)ง",
+      title: "First pomodoro of the day!",
+      text: `And so it begins~ The first one is always the hardest. ${after}`,
+      mood: "excited",
+      primary: f.auto_started ? undefined : { label: `Start ${breakName}`, run: () => api.startBreak(f.next === "long_break") },
+      secondary: f.auto_started ? { label: "Skip break", run: () => api.skipFocus() } : { label: "Not now", run: () => {} },
+    };
+  }
   return {
     tone: "done",
     kaomoji: pick(CHEERS, f.today),

@@ -20,7 +20,6 @@
 
 .buddy {
   cursor: grab;
-  filter: drop-shadow(0 6px 10px oklch(28.3% 0.141 291.089 / 0.32));
   transition: transform 0.18s ease;
 }
 .buddy:hover { transform: translateY(-3px) scale(1.03); }
@@ -31,8 +30,8 @@
   position: absolute;
   left: 50%;
   bottom: 4px;
-  width: 120px;
-  height: 120px;
+  width: 92px;
+  height: 92px;
   transform: translateX(-50%);
   border-radius: 50%;
   background: radial-gradient(circle, oklch(70.2% 0.183 293.541 / 0.5), oklch(70.2% 0.183 293.541 / 0) 70%);
@@ -44,16 +43,16 @@
 
 .badge {
   position: absolute;
-  top: 16px;
-  right: 6px;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 6px;
-  border-radius: 11px;
+  top: 10px;
+  right: 2px;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 10px;
   background: linear-gradient(135deg, oklch(65% 0.24 15), oklch(58% 0.25 350));
   color: #fff;
   font-weight: 800;
-  font-size: 12px;
+  font-size: 11px;
   display: grid;
   place-items: center;
   border: 2px solid #fff;
@@ -66,12 +65,12 @@
   left: 50%;
   bottom: 2px;
   transform: translateX(-50%);
-  padding: 3px 10px;
-  border-radius: 12px;
+  padding: 2px 8px;
+  border-radius: 10px;
   background: oklch(28.3% 0.141 291.089 / 0.92);
   color: #fff;
   font-weight: 800;
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
@@ -80,16 +79,16 @@
 
 .hint {
   position: absolute;
-  top: 6px;
-  left: -6px;
-  padding: 3px 9px;
+  top: 0;
+  left: -10px;
+  padding: 3px 8px;
   border-radius: 10px;
   background: #fff;
   color: oklch(43.2% 0.232 292.759);
   font-weight: 800;
   font-size: 12px;
   box-shadow: 0 2px 8px oklch(28.3% 0.141 291.089 / 0.22);
-  animation: hint-bob 1.4s ease-in-out infinite;
+  animation: hint-bob 1.4s ease-in-out 6;
   pointer-events: none;
 }
 
@@ -197,10 +196,10 @@
 
 .mic-badge {
   position: absolute;
-  top: 18px;
-  left: 4px;
-  width: 30px;
-  height: 30px;
+  top: 12px;
+  left: 0;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -263,3 +262,51 @@
 @media (prefers-reduced-motion: reduce) {
   .speech.celebrate, .speech-kaomoji, .buddy.cheer { animation: none !important; }
 }
+
+/* ---------- stealth mode: an icon in the screen's top-right corner ---------- */
+.companion.stealth { overflow: visible; }
+.stealth-icon {
+  position: absolute;
+  top: 2px;
+  left: calc(var(--win-w, 56px) - 54px);
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at 50% 35%, #fff 0%, oklch(96% 0.03 330) 70%);
+  box-shadow: 0 0 0 1.5px oklch(82% 0.1 350), 0 3px 10px oklch(30% 0.1 300 / 0.3);
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.stealth-icon:hover { transform: scale(1.06); box-shadow: 0 0 0 2px oklch(75% 0.14 350), 0 4px 14px oklch(30% 0.1 300 / 0.35); }
+.stealth-icon:active { transform: scale(0.96); }
+.stealth-icon.open { box-shadow: 0 0 0 2px oklch(60% 0.2 293), 0 3px 12px oklch(30% 0.1 300 / 0.35); }
+.stealth-icon.cheer { animation: stealth-hop 0.7s cubic-bezier(0.3, 1.4, 0.5, 1) 2; }
+@keyframes stealth-hop { 50% { transform: translateY(-4px) scale(1.08); } }
+.stealth-face { width: 44px; height: 44px; border-radius: 50%; overflow: hidden; display: grid; place-items: center; }
+.stealth-ring { position: absolute; inset: -2px; width: 56px; height: 56px; pointer-events: none; }
+.stealth-ring .track { fill: none; stroke: oklch(90% 0.02 300); stroke-width: 3; }
+.stealth-ring .arc { fill: none; stroke: oklch(62% 0.2 330); stroke-width: 3; stroke-linecap: round; transition: stroke-dashoffset 1s linear; }
+.stealth-icon.break .stealth-ring .arc { stroke: oklch(70% 0.15 80); }
+.stealth-badge {
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, oklch(65% 0.24 15), oklch(58% 0.25 350));
+  color: #fff;
+  font: 800 10.5px/18px "Inter Variable", system-ui, sans-serif;
+  border: 1.5px solid #fff;
+}
+.stealth-mic { position: absolute; bottom: 0; left: 0; width: 12px; height: 12px; border-radius: 50%; background: #e8453c; border: 2px solid #fff; }
+.stealth-mic.transcribing { background: oklch(70.2% 0.183 293.541); }
+
+/* A "peek": the bubble drops down from the icon instead of rising from her head. */
+.companion.stealth .speech.peek { position: absolute; top: 64px; right: auto; left: max(4px, calc(var(--win-w, 340px) - 334px)); bottom: auto; translate: none; margin: 0; width: 330px; max-width: 330px; }
+.companion.stealth .speech.peek::after { top: -6px; bottom: auto; left: auto; right: 22px; transform: rotate(45deg); }

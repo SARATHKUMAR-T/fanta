@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, FocusStatus, parseTs } from "../api";
 import { PauseIcon, PlayIcon } from "../ui/Icons";
@@ -38,19 +38,60 @@ export function useFocusNote() {
   return note;
 }
 
+// One shared focus store for the whole panel: a single backend listener and a
+// single 1s clock, which only runs while a session is going and the panel is on
+// screen (it stays mounted while hidden).
+type FocusSnapshot = { status: FocusStatus | null; now: number };
+let snap: FocusSnapshot = { status: null, now: Date.now() };
+const subscribers = new Set<() => void>();
+let started = false;
+let panelShown = true;
+let clock: number | undefined;
+
+function publish(next: Partial<FocusSnapshot>) {
+  snap = { ...snap, ...next };
+  subscribers.forEach((f) => f());
+}
+
+function syncClock() {
+  const running = !!snap.status?.active && !snap.status.active.paused_at;
+  const want = running && panelShown && subscribers.size > 0;
+  if (want && clock === undefined) clock = window.setInterval(() => publish({ now: Date.now() }), 1000);
+  if (!want && clock !== undefined) {
+    clearInterval(clock);
+    clock = undefined;
+  }
+}
+
+function startStore() {
+  if (started) return;
+  started = true;
+  const refresh = () =>
+    api.focusStatus().then((status) => {
+      publish({ status, now: Date.now() });
+      syncClock();
+    });
+  refresh();
+  listen("focus://changed", refresh);
+  listen<boolean>("panel://visible", (e) => {
+    panelShown = e.payload;
+    if (panelShown) publish({ now: Date.now() });
+    syncClock();
+  });
+}
+
+function subscribe(f: () => void) {
+  startStore();
+  subscribers.add(f);
+  syncClock();
+  return () => {
+    subscribers.delete(f);
+    syncClock();
+  };
+}
+
 export function useFocusStatus() {
-  const [status, setStatus] = useState<FocusStatus | null>(null);
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const refresh = () => api.focusStatus().then(setStatus);
-    refresh();
-    const un = listen("focus://changed", refresh);
-    const tick = setInterval(() => setNow(Date.now()), 1000);
-    return () => {
-      un.then((f) => f());
-      clearInterval(tick);
-    };
-  }, []);
+  const { status, now } = useSyncExternalStore(subscribe, () => snap);
   const s = status?.active;
   // Paused: freeze at the moment it was paused.
   const at = s?.paused_at ? parseTs(s.paused_at).getTime() : now;

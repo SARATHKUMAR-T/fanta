@@ -5,13 +5,14 @@ import Character from "../companion/Character";
 import { UI_EVENTS } from "../companion/useMood";
 import { CalendarIcon, CheckIcon, CloseIcon, InboxIcon, MicIcon, ReplyIcon, SendIcon, ShieldIcon, StopIcon, TomatoIcon } from "../ui/Icons";
 import Markdown from "../ui/Markdown";
+import { FANTA, greeting as sayHello, intro } from "../ui/fanta";
 import { Petals, Sparkle, Twinkles, useBurst } from "../ui/kawaii";
 
 type VoiceState = "idle" | "listening" | "transcribing";
 
 type Msg =
   | { role: "user" | "assistant" | "error"; content: string }
-  | { role: "approval"; id: number; content: string; state: "pending" | "approved" | "declined" };
+  | { role: "approval"; id: number; content: string; state: "pending" | "approved" | "declined"; always: string | null; deletes: boolean; remembered?: boolean; title: string };
 
 const SUGGESTIONS = [
   { icon: <CalendarIcon size={16} />, text: "Plan my day" },
@@ -20,13 +21,9 @@ const SUGGESTIONS = [
   { icon: <CalendarIcon size={16} />, text: "What's on tomorrow?" },
 ];
 
-function greeting() {
-  const h = new Date().getHours();
-  if (h < 5) return "Up late?";
-  if (h < 12) return "Good morning";
-  if (h < 17) return "Good afternoon";
-  return "Good evening";
-}
+// The same message keeps the same opener across re-renders.
+const OOPS = ["Oops (｡•́︿•̀｡)", "Ah, that didn't work…", "Hmm, something went wrong:"];
+const errorTitle = (i: number) => OOPS[i % OOPS.length];
 
 export default function Chat({ name }: { name: string }) {
   const [messages, setMessages] = useState<Msg[]>([]);
@@ -36,6 +33,10 @@ export default function Chat({ name }: { name: string }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const lastTyping = useRef(0);
+  // Picked once, so the welcome doesn't change on every render.
+  const [hello] = useState(() => ({ title: sayHello(), line: intro(name) }));
+  const pendingTokens = useRef("");
+  const tokenFrame = useRef(0);
   const [voice, setVoice] = useState<VoiceState>("idle");
   const [level, setLevel] = useState(0);
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
@@ -54,14 +55,31 @@ export default function Chat({ name }: { name: string }) {
   const [sendBursts, fireSend] = useBurst({ count: 7, spread: 26 });
 
   useEffect(() => {
-    api.history().then((h) => setMessages(h.map((m) => ({ role: m.role as "user" | "assistant", content: m.content }))));
+    api.history().then((h) => {
+      setMessages(h.map((m) => ({ role: m.role as "user" | "assistant", content: m.content })));
+      // Dev preview: ?approvalDemo shows approval cards.
+      if (import.meta.env.DEV && location.search.includes("approvalDemo"))
+        setMessages((prev) => [
+          ...prev,
+          { role: "approval", id: 901, content: "browser › open https://www.netflix.com", state: "pending", always: "netflix.com", deletes: false, title: "Can I go ahead?" },
+          { role: "approval", id: 902, content: "This deletes something (rm).\nRun in ~/Downloads:\n$ rm old-report.pdf", state: "pending", always: null, deletes: true, title: "Quick check before I do this:" },
+        ]);
+    });
     const subs = [
+      // Tokens arrive many times a second; fold them into one update per frame.
       listen<string>("chat://token", (e) => {
-        setToolNote(null);
-        setMessages((prev) => {
-          const last = prev[prev.length - 1];
-          if (last?.role === "assistant") return [...prev.slice(0, -1), { ...last, content: last.content + e.payload }];
-          return [...prev, { role: "assistant", content: e.payload }];
+        pendingTokens.current += e.payload;
+        if (tokenFrame.current) return;
+        tokenFrame.current = requestAnimationFrame(() => {
+          tokenFrame.current = 0;
+          const chunk = pendingTokens.current;
+          pendingTokens.current = "";
+          setToolNote(null);
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (last?.role === "assistant") return [...prev.slice(0, -1), { ...last, content: last.content + chunk }];
+            return [...prev, { role: "assistant", content: chunk }];
+          });
         });
       }),
       listen<string>("chat://tool", (e) =>
@@ -69,7 +87,10 @@ export default function Chat({ name }: { name: string }) {
       ),
       listen<string>("chat://proactive", (e) => setMessages((prev) => [...prev, { role: "assistant", content: e.payload }])),
       listen<ApprovalRequest>("approval://request", (e) =>
-        setMessages((prev) => [...prev, { role: "approval", id: e.payload.id, content: e.payload.text, state: "pending" }]),
+        setMessages((prev) => [
+          ...prev,
+          { role: "approval", id: e.payload.id, content: e.payload.text, state: "pending", always: e.payload.always, deletes: e.payload.deletes, title: FANTA.approvalTitle() },
+        ]),
       ),
       listen<{ id: number; approved: boolean }>("approval://resolved", (e) =>
         setMessages((prev) =>
@@ -210,8 +231,8 @@ export default function Chat({ name }: { name: string }) {
               <Twinkles count={8} />
               <Character mood="happy" size={96} />
             </div>
-            <h2>{greeting()}</h2>
-            <p>I'm {name}. I keep your tasks, focus and messages in check. What should we start with?</p>
+            <h2>{hello.title}</h2>
+            <p>{hello.line}</p>
             <div className="suggestions">
               {SUGGESTIONS.map((s) => (
                 <button key={s.text} onClick={() => send(s.text)}>
@@ -228,23 +249,38 @@ export default function Chat({ name }: { name: string }) {
             return (
               <div key={i} className={`approval ${m.state}`}>
                 <div className="approval-head">
-                  <ShieldIcon size={15} /> {name} needs your approval
+                  <ShieldIcon size={15} /> {m.title}
                 </div>
                 <div className="approval-text">{m.content}</div>
                 {m.state === "pending" ? (
-                  <div className="approval-actions">
-                    <button className="btn primary" onClick={() => api.answerApproval(m.id, true)}>
-                      Approve
-                    </button>
-                    <button className="btn ghost" onClick={() => api.answerApproval(m.id, false)}>
-                      Not now
-                    </button>
-                  </div>
+                  <>
+                    <div className="approval-actions">
+                      <button className="btn primary" onClick={() => api.answerApproval(m.id, true)}>
+                        Allow once
+                      </button>
+                      {m.always && (
+                        <button
+                          className="btn ghost"
+                          title={`Don't ask again for ${m.always}. You can undo this in Settings → Permissions.`}
+                          onClick={() => {
+                            setMessages((prev) => prev.map((x) => (x.role === "approval" && x.id === m.id ? { ...x, remembered: true } : x)));
+                            api.answerApproval(m.id, true, true);
+                          }}
+                        >
+                          Always allow {m.always}
+                        </button>
+                      )}
+                      <button className="btn link" onClick={() => api.answerApproval(m.id, false)}>
+                        Not now
+                      </button>
+                    </div>
+                    {m.deletes && <div className="approval-note">{FANTA.deletesAsk}</div>}
+                  </>
                 ) : (
                   <div className="approval-result">
                     {m.state === "approved" ? (
                       <>
-                        <CheckIcon size={14} /> Approved
+                        <CheckIcon size={14} /> {m.remembered ? `Allowed. I won't ask again for ${m.always}.` : "Allowed"}
                       </>
                     ) : (
                       "Skipped"
@@ -257,7 +293,7 @@ export default function Chat({ name }: { name: string }) {
           if (m.role === "error") {
             return (
               <div key={i} className="msg-error">
-                {m.content}
+                <b>{errorTitle(i)}</b> {m.content.replace(/^Error: /, "")}
               </div>
             );
           }
@@ -267,11 +303,20 @@ export default function Chat({ name }: { name: string }) {
             <div key={i} className={`row ${mine ? "mine" : "theirs"} ${prevSame ? "grouped" : ""}`}>
               {!mine && (
                 <div className="avatar-wrap">
-                  <div className="avatar-sm">{!prevSame && <Character mood="idle" size={26} face />}</div>
+                  <div className="avatar-sm">{!prevSame && <Character mood="idle" size={26} face still />}</div>
                   {!prevSame && <Sparkle size={10} tone="pink" className="avatar-kira kw-pop" />}
                 </div>
               )}
-              <div className="bubble">{mine ? m.content : <Markdown text={m.content} />}</div>
+              <div className="bubble">
+                {mine ? (
+                  m.content
+                ) : busy && i === messages.length - 1 ? (
+                  // Still streaming: plain text is cheap; it becomes Markdown when the reply is done.
+                  <div className="md streaming">{m.content}</div>
+                ) : (
+                  <Markdown text={m.content} />
+                )}
+              </div>
             </div>
           );
         })}
@@ -280,7 +325,7 @@ export default function Chat({ name }: { name: string }) {
           <div className="row theirs">
             <div className="avatar-wrap">
               <div className="avatar-sm">
-                <Character mood="thinking" size={26} face />
+                <Character mood="thinking" size={26} face still />
               </div>
             </div>
             <div className="bubble typing">

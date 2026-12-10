@@ -78,24 +78,22 @@ pub fn dnd_off(conn: &Connection) {
     }
 }
 
-/// Milliseconds since the last keyboard/mouse input, via GNOME's Mutter idle monitor.
-pub fn idle_ms() -> Option<u64> {
-    let out = Command::new("gdbus")
-        .args([
-            "call",
-            "--session",
-            "--dest",
-            "org.gnome.Mutter.IdleMonitor",
-            "--object-path",
+/// Milliseconds since the last keyboard/mouse input, via GNOME's Mutter idle
+/// monitor, over one shared D-Bus connection (no process per check).
+pub async fn idle_ms() -> Option<u64> {
+    static CONN: tokio::sync::OnceCell<zbus::Connection> = tokio::sync::OnceCell::const_new();
+    let conn = CONN.get_or_try_init(zbus::Connection::session).await.ok()?;
+    let reply = conn
+        .call_method(
+            Some("org.gnome.Mutter.IdleMonitor"),
             "/org/gnome/Mutter/IdleMonitor/Core",
-            "--method",
-            "org.gnome.Mutter.IdleMonitor.GetIdletime",
-        ])
-        .output()
+            Some("org.gnome.Mutter.IdleMonitor"),
+            "GetIdletime",
+            &(),
+        )
+        .await
         .ok()?;
-    // Output looks like: (uint64 12345,)
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.split_whitespace().nth(1)?.trim_end_matches(",)").parse().ok()
+    reply.body().deserialize::<u64>().ok()
 }
 
 /// Short chimes Fanta plays herself, so they sound the same on every desktop.
